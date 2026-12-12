@@ -42,3 +42,7 @@ Plain HTML, CSS and JavaScript modules, no build step. GitHub Pages serves the r
 | `js/downloads.js` | Offline downloads stored in IndexedDB in 4 MB pieces |
 | `js/db.js` | IndexedDB wrapper |
 | `sw.js` | Offline app shell and cover cache |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
