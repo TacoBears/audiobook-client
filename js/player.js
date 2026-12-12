@@ -45,6 +45,7 @@ export async function loadPrefs() {
   S.skipBack = p.skipBack || 15;
   S.skipForward = p.skipForward || 30;
   S.smartRewind = p.smartRewind !== false;
+  S.keepAlive = p.keepAlive ?? 15; // minutes
 }
 export async function savePrefs(changes) {
   const p = { ...((await kv.get('prefs')) || {}), ...changes };
@@ -53,7 +54,7 @@ export async function savePrefs(changes) {
   setupMediaSession();
   emit();
 }
-export function prefs() { return { rate: S.rate, skipBack: S.skipBack, skipForward: S.skipForward, smartRewind: S.smartRewind }; }
+export function prefs() { return { rate: S.rate, skipBack: S.skipBack, skipForward: S.skipForward, smartRewind: S.smartRewind, keepAlive: S.keepAlive }; }
 
 // ---------- state helpers ----------
 export function state() {
@@ -61,7 +62,7 @@ export function state() {
   const ch = chapterAt(t);
   return {
     item: S.item,
-    playing: !audio.paused && !audio.ended,
+    playing: !audio.paused && !audio.ended && !S.softPaused,
     wantPlaying: S.wantPlaying,
     loading: S.loading,
     error: S.error,
@@ -79,6 +80,7 @@ export function state() {
 export function currentItem() { return S.item; }
 
 function globalTime() {
+  if (S.softPaused) return S.softPos;
   const tr = S.tracks[S.trackIndex];
   if (!tr) return 0;
   return tr.startOffset + (audio.currentTime || 0);
@@ -169,36 +171,59 @@ async function setTrack(index, globalT) {
 }
 
 // ---------- transport ----------
-export async function play() {
-  if (!S.item) return;
-  S.wantPlaying = true;
+// play() must reach audio.play() synchronously. A lock-screen or AirPods tap
+// only gets a brief moment of runtime from iOS, so nothing slow (token
+// refresh, database read) may run before playback starts. If the quick start
+// fails, the slower reload path takes over.
+export function play() {
+  if (!S.item) return Promise.resolve();
   S.error = null;
-  emit();
+  if (S.softPaused) return resumeFromSoftPause();
+  S.wantPlaying = true;
   // Smart rewind: back up a few seconds after a long pause.
   let t = globalTime();
   if (S.smartRewind && S.pausedAt && Date.now() - S.pausedAt > 2 * 60 * 1000) t = Math.max(0, t - 5);
   S.pausedAt = 0;
-  // If the file was opened with a token that has expired (or will soon), reopen
-  // it with a fresh one first. This is the "paused for an hour" case.
-  const needsReload = !S.offline && navigator.onLine &&
-    (audio.error || audio.networkState === audio.NETWORK_NO_SOURCE || (S.srcToken && S.srcToken - Date.now() < 2 * 60 * 1000));
+  const broken = audio.error || audio.networkState === audio.NETWORK_NO_SOURCE || audio.readyState === 0 || audio.ended;
+  if (!broken) {
+    if (t !== globalTime()) { try { audio.currentTime = t - S.tracks[S.trackIndex].startOffset; } catch {} }
+    audio.playbackRate = S.rate;
+    const p = audio.play();
+    emit();
+    return p.then(afterPlay, (e) => playFailed(e, t));
+  }
+  emit();
+  return slowPlay(t);
+}
+
+async function slowPlay(t) {
   try {
-    if (needsReload || audio.readyState === 0) {
-      await setTrack(S.trackIndex, t);
-    } else if (t !== globalTime()) {
-      audio.currentTime = t - S.tracks[S.trackIndex].startOffset;
-    }
+    await setTrack(trackIndexAt(t), t);
     audio.playbackRate = S.rate;
     await audio.play();
-    S.retries = 0;
-    await sync.beginSession(S.item, globalTime());
+    await afterPlay();
   } catch (e) {
-    if (e.name === 'NotAllowedError') {
-      S.wantPlaying = false;
-      S.error = 'Tap play to start.';
-    } else if (e.name !== 'AbortError') {
-      await recover('play failed: ' + e.message);
-    }
+    await playFailed(e, t, true);
+  }
+}
+
+async function afterPlay() {
+  S.retries = 0;
+  emit();
+  await sync.beginSession(S.item, globalTime());
+  // If the file was opened with a token that has since expired, the next
+  // range request will fail and recover() reopens it. Refreshing now makes
+  // that faster.
+  if (!S.offline && S.srcToken && S.srcToken < Date.now() + 2 * 60 * 1000) refreshToken().catch(() => {});
+}
+
+async function playFailed(e, t, final = false) {
+  if (e.name === 'NotAllowedError') {
+    S.wantPlaying = false;
+    S.error = 'Tap play to start.';
+  } else if (e.name !== 'AbortError') {
+    if (!final) return slowPlay(t);
+    await recover('play failed: ' + e.message);
   }
   emit();
 }
@@ -209,17 +234,87 @@ function pauseInternal() {
 }
 
 export async function pause() {
+  if (S.softPaused) return; // already paused
+  // iOS bug: a home-screen web app that pauses in the background can't be
+  // resumed from the lock screen after about 5 seconds
+  // (https://bugs.webkit.org/show_bug.cgi?id=243258). To work around it,
+  // pausing while the screen is locked mutes the audio and keeps it running,
+  // so iOS keeps the app awake. Play unmutes and jumps back to where you
+  // paused. After the grace period it becomes a real pause.
+  if (document.visibilityState === 'hidden' && S.keepAlive > 0 && !audio.paused) return softPause();
   pauseInternal();
   S.pausedAt = Date.now();
   await savePosition();
   sync.flush();
+  updatePositionState();
   emit();
 }
 
-export function toggle() { return audio.paused ? play() : pause(); }
+async function softPause() {
+  account();
+  S.softPos = globalTime();
+  S.softPaused = true;
+  S.wantPlaying = false;
+  S.pausedAt = Date.now();
+  audio.muted = true;
+  audio.playbackRate = 0.5; // less data while muted
+  clearTimeout(S.softTimer);
+  S.softTimer = setTimeout(() => endSoftPause(), S.keepAlive * 60 * 1000);
+  try { navigator.mediaSession.playbackState = 'paused'; } catch {}
+  await sync.updatePosition(S.item, S.softPos);
+  await sync.saveNow();
+  sync.flush();
+  emit();
+}
+
+function leaveSoftPause() {
+  clearTimeout(S.softTimer);
+  const t = S.softPos;
+  S.softPaused = false;
+  S.softPos = null;
+  return t;
+}
+
+// Grace period over (or the app came back to the foreground): pause for real
+// at the spot where you paused.
+function endSoftPause() {
+  if (!S.softPaused) return;
+  const t = leaveSoftPause();
+  audio.pause();
+  audio.muted = false;
+  audio.playbackRate = S.rate;
+  const idx = trackIndexAt(t);
+  if (idx === S.trackIndex && !audio.ended) { try { audio.currentTime = t - S.tracks[idx].startOffset; } catch {} }
+  else setTrack(idx, t);
+  S.lastAudioTime = null;
+  updatePositionState();
+  emit();
+}
+
+function resumeFromSoftPause() {
+  let t = leaveSoftPause();
+  if (S.smartRewind && Date.now() - S.pausedAt > 2 * 60 * 1000) t = Math.max(0, t - 5);
+  S.pausedAt = 0;
+  S.wantPlaying = true;
+  const idx = trackIndexAt(t);
+  audio.muted = false;
+  audio.playbackRate = S.rate;
+  S.lastAudioTime = null;
+  if (idx === S.trackIndex && !audio.ended && !audio.paused) {
+    try { audio.currentTime = t - S.tracks[idx].startOffset; } catch {}
+    emit();
+    updatePositionState();
+    return afterPlay();
+  }
+  emit();
+  return slowPlay(t);
+}
+
+export function toggle() { return audio.paused || S.softPaused ? play() : pause(); }
 
 export async function seek(t) {
   if (!S.item) return;
+  if (S.softPaused) endSoftPause();
   t = Math.max(0, Math.min(t, S.item.media.duration - 0.25));
   const idx = trackIndexAt(t);
   if (idx !== S.trackIndex || audio.readyState === 0) {
@@ -275,7 +370,7 @@ function sleepInfo() {
   return { type: 'time', remaining: Math.max(0, S.sleep.endsAt - Date.now()) };
 }
 function checkSleep() {
-  if (!S.sleep || audio.paused) return;
+  if (!S.sleep || audio.paused || S.softPaused) return;
   if (S.sleep.type === 'time' && Date.now() >= S.sleep.endsAt) {
     S.sleep = null;
     pause();
@@ -295,7 +390,7 @@ function checkSleep() {
 // by the speed. That stays accurate even when iOS throttles timers in the
 // background.
 function account() {
-  if (!S.item || audio.paused) { S.lastAudioTime = null; return; }
+  if (!S.item || audio.paused || S.softPaused) { S.lastAudioTime = null; return; }
   const now = audio.currentTime;
   if (S.lastAudioTime != null) {
     const d = now - S.lastAudioTime;
@@ -342,6 +437,8 @@ audio.addEventListener('waiting', () => { S.waitingSince = Date.now(); emit(); }
 audio.addEventListener('playing', () => { S.waitingSince = 0; S.error = null; S.wantPlaying = true; emit(); updatePositionState(); });
 audio.addEventListener('pause', () => {
   if (S.loading) return; // switching files, not a real pause
+  // Paused by iOS (or the file ran out) during a soft pause: make it a real pause.
+  if (S.softPaused) { if (audio.ended) S.skipEnded = true; endSoftPause(); return; }
   // Paused by iOS (call, Siri, headphones unplugged) rather than by us.
   if (S.wantPlaying && !audio.ended) { S.wantPlaying = false; S.pausedAt = Date.now(); savePosition(); sync.flush(); }
   emit();
@@ -352,6 +449,7 @@ audio.addEventListener('timeupdate', () => {
   emit();
 });
 audio.addEventListener('ended', async () => {
+  if (S.softPaused || S.skipEnded) { S.skipEnded = false; return; } // muted run-out while paused
   account();
   if (S.trackIndex < S.tracks.length - 1) {
     const next = S.trackIndex + 1;
@@ -371,6 +469,7 @@ setInterval(() => {
   if (!S.item) return;
   account();
   checkSleep();
+  if (S.softPaused) return;
   if (S.wantPlaying && S.waitingSince && Date.now() - S.waitingSince > 15000 && !S.offline) {
     S.waitingSince = 0;
     recover('stalled');
@@ -394,7 +493,7 @@ function setupMediaSession() {
   const ms = navigator.mediaSession;
   const h = (a, fn) => { try { ms.setActionHandler(a, fn); } catch {} };
   h('play', () => play());
-  h('pause', () => pause());
+  h('pause', () => (S.softPaused ? play() : pause()));
   h('stop', () => pause());
   h('seekbackward', (d) => skip(-(d.seekOffset || S.skipBack)));
   h('seekforward', (d) => skip(d.seekOffset || S.skipForward));
@@ -415,11 +514,12 @@ function updatePositionState() {
   } catch {}
   const ch = chapterAt(globalTime());
   if (ch && ch.id !== lastChapterId) { lastChapterId = ch.id; setupMediaSession(); }
-  navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+  navigator.mediaSession.playbackState = audio.paused || S.softPaused ? 'paused' : 'playing';
 }
 
 // Save on the way out: app switched, screen locked, PWA closed.
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.softPaused) endSoftPause();
   if (document.visibilityState === 'hidden') {
     savePosition().then(() => sync.flush({ keepalive: true }));
   }

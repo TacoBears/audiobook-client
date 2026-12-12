@@ -249,6 +249,7 @@ async function renderItem(id) {
   if (currentRoute !== 'item') return;
   const md = item.media.metadata;
   setTitle(md.title);
+  const open = { desc: false, chapters: false };
   const draw = async () => {
     const p = await sync.getProgress(id);
     const dl = await downloads.getState(id);
@@ -269,6 +270,7 @@ async function renderItem(id) {
         <div class="row">${running ? `<button class="btn small" data-act="dlpause">Pause</button>` : `<button class="btn small" data-act="dl">Resume</button>`}
         <button class="btn small" data-act="rm">Cancel</button></div></div>`;
     }
+    const keepScroll = view.querySelector('.fold .chapters')?.scrollTop || 0;
     view.innerHTML = `
       <div class="item-head">
         ${coverImg(id, 'cover big', 600)}
@@ -288,13 +290,35 @@ async function renderItem(id) {
         ${dlHtml}
         <button class="btn" data-act="finish">${p?.isFinished ? 'Mark as not finished' : 'Mark as finished'}</button>
       </div>
-      ${md.description ? `<details class="desc"><summary>Description</summary><div class="small">${esc(md.description.replace(/<[^>]+>/g, ' '))}</div></details>` : ''}
-      ${chs.length ? `<h3 class="section">Chapters</h3><ol class="chapters">${chs.map((c) => `
-        <li data-start="${c.start}" class="${isCur && st.chapter?.id === c.id ? 'current' : ''}">
-          <span class="ellipsis">${esc(c.title)}</span><span class="small muted">${clock(c.start)}</span></li>`).join('')}</ol>` : ''}
+      ${md.description ? `<details class="fold" data-fold="desc" ${open.desc ? 'open' : ''}><summary><span>Description</span></summary><div class="small fold-body">${esc(md.description.replace(/<[^>]+>/g, ' '))}</div></details>` : ''}
+      ${chs.length ? (() => {
+        // Highlight where you are: the playing position, or your saved spot.
+        const at = isCur ? st.time : p?.currentTime || 0;
+        const curCh = chs.find((c) => at >= c.start && at < c.end);
+        return `<details class="fold" data-fold="chapters" ${open.chapters ? 'open' : ''}>
+          <summary><span>Chapters <span class="muted">(${chs.length})</span></span>${curCh && at > 0 ? `<span class="small muted ellipsis fold-now">Now: ${esc(curCh.title)}</span>` : ''}</summary>
+          <ol class="chapters fold-body">${chs.map((c) => `
+            <li data-start="${c.start}" class="${curCh?.id === c.id && at > 0 ? 'current' : ''}">
+              <span class="ellipsis">${esc(c.title)}</span><span class="small muted">${clock(c.start)}</span></li>`).join('')}</ol>
+        </details>`;
+      })() : ''}
     `;
+    const list = view.querySelector('.fold .chapters');
+    if (list) list.scrollTop = keepScroll;
   };
   await draw();
+  if (foldListener) view.removeEventListener('toggle', foldListener, true);
+  foldListener = (e) => {
+    const d = e.target;
+    if (!d.dataset?.fold || open[d.dataset.fold] === d.open) return; // redraws re-fire toggle
+    open[d.dataset.fold] = d.open;
+    if (d.dataset.fold === 'chapters' && d.open) {
+      const list = d.querySelector('.chapters');
+      const cur = d.querySelector('li.current');
+      if (list && cur) list.scrollTop = cur.offsetTop - list.offsetTop - list.clientHeight / 2 + cur.clientHeight / 2;
+    }
+  };
+  view.addEventListener('toggle', foldListener, true);
   view.onclick = async (e) => {
     const li = e.target.closest('li[data-start]');
     if (li) {
@@ -333,6 +357,7 @@ async function renderItem(id) {
   ];
 }
 let itemListeners = [];
+let foldListener = null;
 function listen(target, type, fn) {
   let pending = false;
   const throttled = (e) => { if (pending) return; pending = true; setTimeout(() => { pending = false; fn(e); }, 300); };
@@ -405,6 +430,8 @@ async function renderSettings() {
       <label class="row-item"><span>Skip back</span><select id="set-back">${opt([5, 10, 15, 30, 45, 60], p.skipBack)}</select></label>
       <label class="row-item"><span>Skip forward</span><select id="set-fwd">${opt([10, 15, 30, 45, 60, 90], p.skipForward)}</select></label>
       <label class="row-item"><span>Rewind 5s after a pause over 2 min</span><input type="checkbox" id="set-smart" ${p.smartRewind ? 'checked' : ''}></label>
+      <label class="row-item"><span>Keep lock-screen play working after a pause for</span><select id="set-keep">${[[0, 'Off'], [5, '5 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour']].map(([v, l]) => `<option value="${v}" ${v === p.keepAlive ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="small muted">iOS stops home-screen apps a few seconds after you pause from the lock screen, so play won't work there. With this on, a lock-screen pause just mutes the book and stays ready. Play picks up exactly where you paused.</p>
     </div>
     <div class="group">
       <h3>Downloads</h3>
@@ -425,6 +452,7 @@ async function renderSettings() {
   $('#set-back').onchange = (e) => player.savePrefs({ skipBack: +e.target.value });
   $('#set-fwd').onchange = (e) => player.savePrefs({ skipForward: +e.target.value });
   $('#set-smart').onchange = (e) => player.savePrefs({ smartRewind: e.target.checked });
+  $('#set-keep').onchange = (e) => player.savePrefs({ keepAlive: +e.target.value });
   const lib = $('#set-lib');
   if (lib) lib.onchange = async (e) => { await API.setLibrary(e.target.value); library = { id: null, name: '', items: [], loadedAt: 0 }; await loadLibraryCache(); toast('Library switched'); };
   $('#view').querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {

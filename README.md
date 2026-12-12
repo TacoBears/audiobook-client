@@ -26,6 +26,8 @@ Then sign in with your server address (e.g. `https://abs.example.com/audiobooksh
 
 ## Limits (iOS web apps)
 
+- iOS has a bug where a home-screen web app can't be resumed from the lock screen once it's been paused there for more than about 5 seconds ([WebKit bug 243258](https://bugs.webkit.org/show_bug.cgi?id=243258)). As a workaround, a pause from the lock screen mutes the book and keeps it running quietly in the background. Play then picks up exactly where you paused. After 15 minutes it becomes a real pause, and you'll need to open the app to resume. You can change the 15 minutes or turn this off in Settings.
+
 - iOS can clear a web app's storage if it isn't used for a few weeks. Adding the app to the Home Screen makes that much less likely. Downloads are easy to redo.
 - Audio files are played as-is (no server transcoding). MP3, M4B/M4A and AAC all play on iPhone.
 - The web client doesn't update live while you listen here; it catches up on refresh.

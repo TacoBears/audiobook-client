@@ -98,8 +98,15 @@ select { padding: 8px 10px; }
 .actions { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
 .dlrow { display: flex; flex-direction: column; gap: 6px; background: var(--bg2); border-radius: 12px; padding: 10px 12px; }
 .dlrow .pbar.big { margin: 0; }
-.desc { margin: 0 16px; background: var(--bg2); border-radius: 12px; padding: 10px 12px; -webkit-user-select: text; user-select: text; }
-.desc summary { font-weight: 600; }
+.fold { margin: 0 16px 12px; background: var(--bg2); border-radius: 12px; }
+.fold summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 12px 14px; font-weight: 600; cursor: pointer; }
+.fold summary::-webkit-details-marker { display: none; }
+.fold summary > span:first-child { flex-shrink: 0; }
+.fold summary::after { content: ""; margin-left: auto; flex-shrink: 0; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg) translateY(-3px); transition: transform .2s; }
+.fold[open] summary::after { transform: rotate(-135deg) translate(-2px, -1px); }
+.fold-now { font-weight: 400; min-width: 0; }
+.fold-body { padding: 0 14px 12px; -webkit-user-select: text; user-select: text; }
+.fold .chapters { max-height: 55vh; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 14px 6px; }
 .chapters { list-style: none; margin: 0; padding: 0 16px; counter-reset: ch; }
 .chapters li { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid #252935; cursor: pointer; }
 .chapters li.current { color: var(--accent); font-weight: 600; }
