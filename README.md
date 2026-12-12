@@ -1,2 +1,44 @@
-# audiobook-client
-iPhone web app for Audiobookshelf: streaming player, offline downloads, progress sync and listening log
+# Audiobook Client
+
+An iPhone-friendly web app for [Audiobookshelf](https://www.audiobookshelf.org/). Add it to your Home Screen and it behaves like an app: lock-screen controls, offline downloads, and progress that syncs with your server.
+
+**Open it:** https://tacobears.github.io/audiobook-client/ then in Safari tap **Share → Add to Home Screen**.
+
+## Server setup (once, by the server admin)
+
+Audiobookshelf blocks requests from other websites by default. In the web client go to
+**Settings → CORS allowed origins** and add:
+
+```
+https://tacobears.github.io
+```
+
+Then sign in with your server address (e.g. `https://abs.example.com/audiobookshelf`) and your username and password. You can also paste the URL of any page from the web client; a library URL makes that library the default.
+
+## Features
+
+- Streams straight from the server, with no socket connection. Pausing for hours and pressing play just works: the app refreshes its login and reopens the file at the same spot.
+- Lock screen and Control Center controls, AirPods play/pause, skip back/forward.
+- Playback speed (0.5×–3×), sleep timer (minutes or end of chapter), chapter list and next/previous chapter, configurable skip intervals, rewind 5 s after long pauses.
+- Progress saves on the phone every few seconds and syncs to the server as listening sessions, so it shows up in the web client's stats. Offline listening is queued and sent when you reconnect.
+- Listening log: today / last 7 days, every session with time listened and position.
+- Per-book downloads for offline listening, resumable if interrupted. Remove them from the book page or Settings.
+
+## Limits (iOS web apps)
+
+- iOS can clear a web app's storage if it isn't used for a few weeks. Adding the app to the Home Screen makes that much less likely. Downloads are easy to redo.
+- Audio files are played as-is (no server transcoding). MP3, M4B/M4A and AAC all play on iPhone.
+- The web client doesn't update live while you listen here; it catches up on refresh.
+
+## How it works
+
+Plain HTML, CSS and JavaScript modules, no build step. GitHub Pages serves the repo as-is.
+
+| File | What it does |
+| --- | --- |
+| `js/api.js` | Login, token refresh, API calls (token sent as `?token=` so CORS stays simple) |
+| `js/player.js` | Audio engine: multi-file books, chapters, speed, sleep timer, Media Session, error recovery |
+| `js/sync.js` | Local progress and listening sessions, synced with `POST /api/session/local-all` |
+| `js/downloads.js` | Offline downloads stored in IndexedDB in 4 MB pieces |
+| `js/db.js` | IndexedDB wrapper |
+| `sw.js` | Offline app shell and cover cache |
