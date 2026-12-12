@@ -16,6 +16,10 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* iOS home-screen apps with a translucent status bar size short pages to the
+   screen minus the status bar, which lifts fixed bars at the bottom. Making
+   the page at least that much taller keeps the tab bar on the bottom edge. */
+html { min-height: calc(100% + env(safe-area-inset-top, 0px)); }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
 body { padding-bottom: calc(var(--tabbar-h) + var(--safe-b) + 12px); -webkit-user-select: none; user-select: none; }
 body.has-mini { padding-bottom: calc(var(--tabbar-h) + var(--mini-h) + var(--safe-b) + 16px); }
@@ -82,6 +86,8 @@ select { padding: 8px 10px; }
 .card-book { display: block; min-width: 0; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: var(--bg3); display: block; margin-bottom: 6px; }
 .cover.noimg { background: linear-gradient(135deg, #2b3040, #1d2029); }
+.cover-ph { width: 100%; aspect-ratio: 1; border-radius: 10px; margin-bottom: 6px; background: linear-gradient(135deg, #343a4d, #1d2029); display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; font-size: 13px; font-weight: 600; color: var(--muted); overflow: hidden; }
+.cover-ph.big { width: 42%; max-width: 220px; flex-shrink: 0; margin: 0; font-size: 16px; }
 .pbar { height: 4px; background: var(--bg3); border-radius: 2px; overflow: hidden; margin: -2px 0 6px; }
 .pbar > div { height: 100%; background: var(--accent); }
 .pbar.big { height: 6px; margin: 14px 16px 0; border-radius: 3px; }

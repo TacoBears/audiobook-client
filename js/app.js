@@ -55,10 +55,19 @@ async function coverSrc(itemId, width = 300) {
   coverBlobCache.set(itemId, result);
   return result;
 }
+// Books without a cover get a tile with their title instead of a broken image.
+window.__noCover = (img) => {
+  const id = img.dataset.id;
+  const title = libEntry(id)?.title || (currentRoute === 'item' ? $('#title').textContent : '');
+  const ph = document.createElement('div');
+  ph.className = 'cover-ph' + (img.classList.contains('big') ? ' big' : '');
+  ph.textContent = title || '🎧';
+  img.replaceWith(ph);
+};
 function coverImg(itemId, cls = 'cover', width = 300) {
   const id = 'c' + Math.random().toString(36).slice(2);
   coverSrc(itemId, width).then((src) => { const el = document.getElementById(id); if (el) el.src = src; });
-  return `<img id="${id}" class="${cls}" alt="" loading="lazy" onerror="this.classList.add('noimg')">`;
+  return `<img id="${id}" data-id="${itemId}" class="${cls}" alt="" loading="lazy" onerror="window.__noCover(this)">`;
 }
 
 // ---------- library data ----------
