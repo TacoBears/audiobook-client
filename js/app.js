@@ -3,6 +3,7 @@ import * as API from './api.js';
 import * as sync from './sync.js';
 import * as player from './player.js';
 import * as downloads from './downloads.js';
+import * as shelves from './shelves.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -60,8 +61,9 @@ window.__noCover = (img) => {
   const id = img.dataset.id;
   const title = libEntry(id)?.title || (currentRoute === 'item' ? $('#title').textContent : '');
   const ph = document.createElement('div');
-  ph.className = 'cover-ph' + (img.classList.contains('big') ? ' big' : '');
-  ph.textContent = title || '🎧';
+  const thumb = img.classList.contains('thumb');
+  ph.className = (thumb ? 'thumb ' : '') + 'cover-ph' + (img.classList.contains('big') ? ' big' : '');
+  ph.textContent = thumb ? '🎧' : title || '🎧';
   img.replaceWith(ph);
 };
 function coverImg(itemId, cls = 'cover', width = 300) {
@@ -140,6 +142,10 @@ const routes = {
   home: renderHome,
   library: renderLibrary,
   item: renderItem,
+  wishlist: renderWishlist,
+  series: (id) => renderShelf('series', id),
+  collection: (id) => renderShelf('collection', id),
+  playlist: (id) => renderShelf('playlist', id),
   log: renderLog,
   settings: renderSettings,
 };
@@ -150,8 +156,10 @@ async function route() {
   const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'home').split('/');
   const fn = routes[name] || renderHome;
   currentRoute = name;
-  document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
-  $('#back-btn').hidden = name !== 'item';
+  closeSheet();
+  const tab = ['series', 'collection', 'playlist'].includes(name) ? 'library' : name;
+  document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
+  $('#back-btn').hidden = !['item', 'series', 'collection', 'playlist'].includes(name);
   window.scrollTo(0, 0);
   try { await fn(arg); } catch (e) {
     console.error(e);
@@ -204,10 +212,69 @@ async function renderHome() {
 // ---------- LIBRARY ----------
 let libQuery = '';
 let libSort = 'title';
-async function renderLibrary() {
+let libView = 'books';
+let libs = [];
+const LIB_VIEWS = [['books', 'Books'], ['series', 'Series'], ['collections', 'Collections'], ['playlists', 'Playlists']];
+
+async function switchLibrary(id) {
+  if (id === API.getAuth().libraryId) return;
+  await API.setLibrary(id);
+  library = { id: null, name: '', items: [], loadedAt: 0 };
+  await loadLibraryCache();
+  if (!library.items.length && navigator.onLine) { try { await refreshLibrary(); } catch (e) { console.warn(e); } }
+}
+
+let progMap = new Map();
+async function loadProgMap() { progMap = new Map((await sync.allProgress()).map((p) => [p.libraryItemId, p])); }
+
+function bookRow(b, { extra = '', index = null } = {}) {
+  const p = progMap.get(b.id);
+  const pct = p?.isFinished ? 1 : p?.progress || 0;
+  const status = p?.isFinished ? '✓ Finished' : p?.currentTime > 5 ? `${human((p.duration || b.duration) - p.currentTime)} left` : human(b.duration);
+  return `<li class="book-row" data-id="${b.id}">
+    <a href="#/item/${b.id}" class="book-row-main">
+      ${index != null ? `<span class="row-index muted small">${index}</span>` : ''}
+      ${coverImg(b.id, 'thumb', 160)}
+      <span class="book-row-text">
+        <span class="ellipsis b">${esc(b.title)}</span>
+        <span class="ellipsis small muted">${esc(b.author)}</span>
+        <span class="small muted">${status}</span>
+        ${pct > 0 && pct < 1 ? `<span class="pbar thin"><span style="width:${Math.round(pct * 100)}%"></span></span>` : ''}
+      </span>
+    </a>${extra}</li>`;
+}
+
+function mosaic(books) {
+  const ids = books.slice(0, 4).map((b) => b.id);
+  if (!ids.length) return `<div class="cover-ph">Empty</div>`;
+  if (ids.length < 4) return coverImg(ids[0], 'cover', 300);
+  return `<div class="mosaic">${ids.map((id) => coverImg(id, '', 150)).join('')}</div>`;
+}
+
+async function renderLibrary(view) {
+  if (view && LIB_VIEWS.some(([v]) => v === view)) libView = view;
+  const el = $('#view');
+  if (!libs.length) libs = (await shelves.libraries()).filter((l) => l.mediaType !== 'podcast');
+  const a = API.getAuth();
   setTitle(library.name || 'Library');
-  const view = $('#view');
-  view.innerHTML = `
+  el.innerHTML = `
+    ${libs.length > 1 ? `<div class="seg libs">${libs.map((l) => `<button class="seg-btn ${l.id === a.libraryId ? 'on' : ''}" data-lib="${l.id}">${esc(l.name)}</button>`).join('')}</div>` : ''}
+    <div class="chips-row">${LIB_VIEWS.map(([v, label]) => `<a class="chip ${v === libView ? 'on' : ''}" href="#/library/${v}">${label}</a>`).join('')}</div>
+    <div id="lib-body"></div>`;
+  el.querySelectorAll('[data-lib]').forEach((b) => (b.onclick = async () => {
+    el.querySelectorAll('[data-lib]').forEach((x) => x.classList.toggle('on', x === b));
+    $('#lib-body').innerHTML = `<div class="empty muted">Loading…</div>`;
+    await switchLibrary(b.dataset.lib);
+    if (currentRoute === 'library') renderLibrary(libView);
+  }));
+  await loadProgMap();
+  const body = $('#lib-body');
+  if (libView === 'books') return drawBooks(body);
+  return drawShelfList(body, libView);
+}
+
+async function drawBooks(body) {
+  body.innerHTML = `
     <div class="searchbar">
       <input id="lib-search" type="search" placeholder="Search title, author, series, narrator" value="${esc(libQuery)}" autocorrect="off">
       <select id="lib-sort">
@@ -226,22 +293,266 @@ async function renderLibrary() {
     list = [...list];
     if (libSort === 'author') list.sort((a, b) => a.author.localeCompare(b.author) || a.title.localeCompare(b.title));
     else if (libSort === 'added') list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    if (!$('#lib-count')) return;
     $('#lib-count').textContent = library.items.length
       ? `${list.length} of ${library.items.length} books`
       : navigator.onLine ? 'Loading library…' : 'Library not loaded yet. Connect once to load it.';
-    $('#lib-grid').innerHTML = list.slice(0, 300).map((i) => `
-      <a class="card-book" href="#/item/${i.id}">
+    $('#lib-grid').innerHTML = list.slice(0, 300).map((i) => {
+      const p = progMap.get(i.id);
+      const pct = p?.isFinished ? 1 : p?.progress || 0;
+      return `<a class="card-book" href="#/item/${i.id}">
         ${coverImg(i.id, 'cover', 300)}
+        ${pct > 0 ? `<div class="pbar"><div style="width:${Math.round(pct * 100)}%"></div></div>` : ''}
         <div class="ellipsis small b">${esc(i.title)}</div>
         <div class="ellipsis small muted">${esc(i.author)}</div>
-      </a>`).join('') + (list.length > 300 ? `<p class="muted small pad">Showing the first 300. Search to narrow it down.</p>` : '');
+      </a>`;
+    }).join('') + (list.length > 300 ? `<p class="muted small pad">Showing the first 300. Search to narrow it down.</p>` : '');
   };
   draw();
   $('#lib-search').addEventListener('input', (e) => { libQuery = e.target.value; draw(); });
   $('#lib-sort').addEventListener('change', (e) => { libSort = e.target.value; draw(); });
   if (navigator.onLine && Date.now() - library.loadedAt > 5 * 60 * 1000) {
-    try { await refreshLibrary(); if (currentRoute === 'library') { setTitle(library.name || 'Library'); draw(); } } catch (e) { console.warn(e); }
+    try { await refreshLibrary(); if (currentRoute === 'library' && libView === 'books') { setTitle(library.name || 'Library'); draw(); } } catch (e) { console.warn(e); }
   }
+}
+
+const SHELF = {
+  series: { load: shelves.series, empty: 'No series in this library.', single: 'series' },
+  collections: { load: shelves.collections, empty: 'No collections yet. Collections are shared with everyone who uses this library.', single: 'collection' },
+  playlists: { load: shelves.playlists, empty: 'No playlists yet. Playlists are private to you.', single: 'playlist' },
+};
+
+async function drawShelfList(body, kind) {
+  const libId = API.getAuth().libraryId;
+  body.innerHTML = `<div class="empty muted">Loading…</div>`;
+  const list = await SHELF[kind].load(libId);
+  if (currentRoute !== 'library' || libView !== kind) return;
+  const canMake = kind === 'playlists' || (kind === 'collections' && (await shelves.canEditCollections()));
+  body.innerHTML = `
+    ${canMake ? `<div class="pad"><button class="btn wide" id="new-shelf">＋ New ${kind === 'playlists' ? 'playlist' : 'collection'}</button></div>` : ''}
+    ${list.length ? `<div class="grid">${list.map((x) => {
+      const done = x.books.filter((b) => progMap.get(b.id)?.isFinished).length;
+      return `<a class="card-book" href="#/${SHELF[kind].single}/${x.id}">
+        ${mosaic(x.books)}
+        <div class="ellipsis small b">${esc(x.name)}</div>
+        <div class="ellipsis small muted">${x.books.length} book${x.books.length === 1 ? '' : 's'}${done ? ` · ${done} done` : ''}</div>
+      </a>`;
+    }).join('')}</div>` : `<p class="muted pad">${SHELF[kind].empty}</p>`}`;
+  const nb = $('#new-shelf');
+  if (nb) nb.onclick = async () => {
+    const name = prompt(kind === 'playlists' ? 'Playlist name' : 'Collection name');
+    if (!name?.trim()) return;
+    try {
+      const made = kind === 'playlists' ? await shelves.createPlaylist(libId, name.trim()) : await shelves.createCollection(libId, name.trim());
+      toast(kind === 'playlists' ? 'Playlist created. Add books from their pages.' : 'Collection created. Add books from their pages.');
+      if (made?.id) location.hash = `#/${SHELF[kind].single}/${made.id}`; else renderLibrary(kind);
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// Series / collection / playlist page
+async function renderShelf(kind, id) {
+  const libId = API.getAuth().libraryId;
+  const listKind = kind === 'series' ? 'series' : kind + 's';
+  const view = $('#view');
+  view.innerHTML = `<div class="empty muted">Loading…</div>`;
+  await loadProgMap();
+  let shelf = (await SHELF[listKind].load(libId)).find((x) => x.id === id);
+  if (currentRoute !== kind) return;
+  if (!shelf) { setTitle(''); view.innerHTML = `<div class="empty muted">Not found. It may be in another library or was deleted.</div>`; return; }
+  setTitle(shelf.name);
+  const canEdit = kind === 'playlist' || (kind === 'collection' && (await shelves.canEditCollections()));
+  const total = shelf.books.reduce((n, b) => n + (b.duration || 0), 0);
+  const next = shelf.books.find((b) => !progMap.get(b.id)?.isFinished) || shelf.books[0];
+  const nextP = next && progMap.get(next.id);
+  view.innerHTML = `
+    <div class="shelf-head">
+      <div class="small muted">${kind === 'series' ? 'Series' : kind === 'collection' ? 'Collection · shared' : 'Playlist · private'} · ${shelf.books.length} book${shelf.books.length === 1 ? '' : 's'} · ${human(total)}</div>
+      ${shelf.description ? `<p class="small">${esc(shelf.description)}</p>` : ''}
+      ${next ? `<button class="btn primary wide" id="shelf-play">▶ ${nextP?.currentTime > 5 && !nextP.isFinished ? 'Resume' : 'Play'} ${esc(next.title)}</button>` : ''}
+      ${canEdit ? `<div class="row wrap"><button class="btn small" id="shelf-edit">${kind === 'playlist' ? 'Edit / reorder' : 'Edit'}</button><button class="btn small" id="shelf-rename">Rename</button><button class="btn small danger" id="shelf-delete">Delete</button></div>` : ''}
+    </div>
+    <ol class="book-list ${kind === 'playlist' ? 'numbered' : ''}" id="shelf-list"></ol>`;
+  let editing = false;
+  const drawList = () => {
+    $('#shelf-list').innerHTML = shelf.books.map((b, i) => bookRow(b, {
+      index: kind === 'series' ? null : null,
+      extra: editing ? `<span class="row-tools">${kind === 'playlist' ? `<button class="icon-btn" data-up="${i}" aria-label="Move up">↑</button><button class="icon-btn" data-down="${i}" aria-label="Move down">↓</button>` : ''}<button class="icon-btn danger" data-rm="${b.id}" aria-label="Remove">✕</button></span>` : '',
+    })).join('') || `<p class="muted pad">No books yet. Open a book and tap “Add to…”.</p>`;
+  };
+  drawList();
+  const queueFor = () => kind === 'playlist' || kind === 'series' ? { name: shelf.name, ids: shelf.books.map((b) => b.id), load: (bid) => getItem(bid) } : null;
+  const sp = $('#shelf-play');
+  if (sp) sp.onclick = async () => {
+    const it = await getItem(next.id);
+    const p = progMap.get(next.id);
+    await player.load(it, { startTime: p?.isFinished ? 0 : null, autoplay: true, queue: queueFor() });
+  };
+  if (!canEdit) return;
+  $('#shelf-edit').onclick = () => { editing = !editing; $('#shelf-edit').textContent = editing ? 'Done' : kind === 'playlist' ? 'Edit / reorder' : 'Edit'; drawList(); };
+  $('#shelf-rename').onclick = async () => {
+    const name = prompt('New name', shelf.name);
+    if (!name?.trim() || name === shelf.name) return;
+    try { kind === 'playlist' ? await shelves.renamePlaylist(id, name.trim()) : await shelves.renameCollection(id, name.trim()); shelf.name = name.trim(); setTitle(shelf.name); } catch (e) { toast(e.message); }
+  };
+  $('#shelf-delete').onclick = async () => {
+    if (!confirm(`Delete “${shelf.name}”? The books stay in the library.${kind === 'collection' ? ' This removes it for everyone.' : ''}`)) return;
+    try { kind === 'playlist' ? await shelves.deletePlaylist(id) : await shelves.deleteCollection(id); location.hash = `#/library/${listKind}`; } catch (e) { toast(e.message); }
+  };
+  $('#shelf-list').onclick = async (e) => {
+    const rm = e.target.closest('[data-rm]'), up = e.target.closest('[data-up]'), down = e.target.closest('[data-down]');
+    if (!rm && !up && !down) return;
+    e.preventDefault();
+    try {
+      if (rm) {
+        if (kind === 'playlist' && shelf.books.length === 1 && !confirm('Removing the last book deletes the playlist. Continue?')) return;
+        kind === 'playlist' ? await shelves.removeFromPlaylist(id, rm.dataset.rm) : await shelves.removeFromCollection(id, rm.dataset.rm);
+        shelf.books = shelf.books.filter((b) => b.id !== rm.dataset.rm);
+        if (!shelf.books.length && kind === 'playlist') { location.hash = '#/library/playlists'; return; }
+      } else {
+        const i = +(up ? up.dataset.up : down.dataset.down);
+        const j = up ? i - 1 : i + 1;
+        if (j < 0 || j >= shelf.books.length) return;
+        [shelf.books[i], shelf.books[j]] = [shelf.books[j], shelf.books[i]];
+        drawList();
+        await shelves.reorderPlaylist(id, shelf.books.map((b) => b.id));
+      }
+      drawList();
+    } catch (err) { toast(navigator.onLine ? err.message : 'You need to be online to change this.'); }
+  };
+}
+
+// Add the current book to playlists / collections
+async function addToSheet(item) {
+  const libId = item.libraryId;
+  openSheet('Add to…', `<div class="empty muted">Loading…</div>`, () => {});
+  const [pls, cols, canCol] = await Promise.all([shelves.playlists(libId), shelves.collections(libId), shelves.canEditCollections()]);
+  const row = (kind, x) => {
+    const has = x.books.some((b) => b.id === item.id);
+    return `<li data-kind="${kind}" data-id="${x.id}" data-has="${has ? 1 : 0}" class="check-row ${has ? 'on' : ''}"><span class="check">${has ? '✓' : ''}</span><span class="ellipsis">${esc(x.name)}</span><span class="small muted">${x.books.length}</span></li>`;
+  };
+  $('#sheet-body').innerHTML = `
+    <h3 class="sheet-sub">Playlists <span class="small muted">private to you</span></h3>
+    <ul class="check-list">${pls.map((x) => row('playlist', x)).join('')}<li class="check-row new" data-new="playlist"><span class="check">＋</span><span>New playlist</span></li></ul>
+    ${canCol ? `<h3 class="sheet-sub">Collections <span class="small muted">shared</span></h3>
+    <ul class="check-list">${cols.map((x) => row('collection', x)).join('')}<li class="check-row new" data-new="collection"><span class="check">＋</span><span>New collection</span></li></ul>` : cols.length ? `<p class="small muted">Only users allowed to edit can change collections.</p>` : ''}`;
+  $('#sheet-body').onclick = async (e) => {
+    const li = e.target.closest('li');
+    if (!li) return;
+    if (!navigator.onLine) return toast('You need to be online to change this.');
+    try {
+      if (li.dataset.new) {
+        const name = prompt(li.dataset.new === 'playlist' ? 'Playlist name' : 'Collection name');
+        if (!name?.trim()) return;
+        if (li.dataset.new === 'playlist') await shelves.createPlaylist(libId, name.trim(), [item.id]);
+        else await shelves.createCollection(libId, name.trim(), [item.id]);
+        toast(`Added to “${name.trim()}”`);
+        closeSheet();
+        return;
+      }
+      const { kind, id } = li.dataset;
+      const has = li.dataset.has === '1';
+      if (kind === 'playlist') has ? await shelves.removeFromPlaylist(id, item.id) : await shelves.addToPlaylist(id, item.id);
+      else has ? await shelves.removeFromCollection(id, item.id) : await shelves.addToCollection(id, item.id);
+      li.dataset.has = has ? '0' : '1';
+      li.classList.toggle('on', !has);
+      li.querySelector('.check').textContent = has ? '' : '✓';
+      const n = li.querySelector('.muted'); n.textContent = +n.textContent + (has ? -1 : 1);
+    } catch (err) { toast(err.message); }
+  };
+}
+
+// ---------- WISH LIST ----------
+async function renderWishlist() {
+  setTitle('Wish list');
+  if (!libs.length) libs = (await shelves.libraries()).filter((l) => l.mediaType !== 'podcast');
+  const body = $('#view');
+  body.innerHTML = `<p class="small muted pad">Books you want to listen to. Saved to your account, so it follows you to other devices.</p><div id="wish-body"></div>`;
+  return drawWishlist($('#wish-body'));
+}
+
+async function drawWishlist(body) {
+  body.innerHTML = `
+    <form id="wish-search" class="searchbar">
+      <input name="q" type="search" placeholder="Find a book on Audible to add" autocorrect="off" enterkeyhint="search">
+      <button class="btn" type="submit">Search</button>
+    </form>
+    <div id="wish-results"></div>
+    <div id="wish-list"><div class="empty muted">Loading…</div></div>`;
+  let entries = await shelves.wishlist();
+  // Every library you can see, to spot wish-list books that have arrived.
+  const owned = new Map();
+  for (const l of libs) {
+    const c = await db.kv.get('library:' + l.id);
+    for (const i of c?.items || []) owned.set(shelves.normTitle(i.title), i.id);
+  }
+  const ownedId = (e) => e.itemId || owned.get(shelves.normTitle(e.title)) || null;
+  const draw = () => {
+    if (!$('#wish-list')) return;
+    $('#wish-list').innerHTML = entries.length ? `<ul class="book-list">${entries.map((e) => {
+      const have = ownedId(e);
+      return `<li class="book-row wish" data-wid="${e.id}">
+        <div class="book-row-main">
+          ${e.cover ? `<img class="thumb" src="${esc(e.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : have ? coverImg(have, 'thumb', 160) : `<div class="thumb cover-ph">📖</div>`}
+          <span class="book-row-text">
+            <span class="b wrap2">${esc(e.title)}</span>
+            <span class="ellipsis small muted">${esc(e.author)}${e.narrator ? ' · ' + esc(e.narrator) : ''}</span>
+            ${e.series ? `<span class="ellipsis small muted">${esc(e.series)}</span>` : ''}
+            ${e.note ? `<span class="small note">“${esc(e.note)}”</span>` : ''}
+            <span class="row wrap tight">
+              ${have ? `<a class="tag ok" href="#/item/${have}">${e.itemId ? 'In your library' : 'Now in your library'} ›</a>` : `<span class="tag">Not owned</span>`}
+              ${e.asin ? `<a class="tag" href="https://www.audible.com/pd/${encodeURIComponent(e.asin)}" target="_blank" rel="noopener">Audible ↗</a>` : ''}
+            </span>
+          </span>
+        </div>
+        <span class="row-tools col"><button class="icon-btn small-text" data-note="${e.id}" aria-label="Edit note">✎</button><button class="icon-btn danger" data-wrm="${e.id}" aria-label="Remove">✕</button></span>
+      </li>`;
+    }).join('')}</ul>` : `<p class="muted pad">Your wish list is empty. Search above for books you don't own yet, or tap “Want to read” on a book in your library.</p>`;
+  };
+  draw();
+  $('#wish-list').onclick = async (e) => {
+    const rm = e.target.closest('[data-wrm]'), note = e.target.closest('[data-note]');
+    if (rm && confirm('Remove from wish list?')) { entries = await shelves.removeWish(rm.dataset.wrm); draw(); }
+    if (note) {
+      const cur = entries.find((x) => x.id === note.dataset.note);
+      const n = prompt('Note (who recommended it, why…)', cur?.note || '');
+      if (n !== null) { entries = await shelves.updateWish(cur.id, { note: n }); draw(); }
+    }
+  };
+  let results = [];
+  $('#wish-search').onsubmit = async (e) => {
+    e.preventDefault();
+    const q = e.target.q.value.trim();
+    if (!q) return;
+    if (!navigator.onLine) return toast("Search needs a connection. You're offline.");
+    const box = $('#wish-results');
+    box.innerHTML = `<div class="empty muted">Searching…</div>`;
+    try { results = await shelves.searchAudible(q); } catch (err) { box.innerHTML = `<p class="error pad">${esc(err.message)}</p>`; return; }
+    box.innerHTML = `
+      <div class="row pad between"><span class="small muted">${results.length} results from Audible</span><button class="btn small" id="wish-close">Close</button></div>
+      <ul class="book-list results">${results.map((r, i) => {
+        const already = entries.some((x) => (r.asin && x.asin === r.asin) || shelves.normTitle(x.title) === shelves.normTitle(r.title));
+        const have = owned.get(shelves.normTitle(r.title));
+        return `<li class="book-row">
+          <div class="book-row-main">
+            ${r.cover ? `<img class="thumb" src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : `<div class="thumb cover-ph">📖</div>`}
+            <span class="book-row-text">
+              <span class="b wrap2">${esc(r.title)}</span>
+              <span class="ellipsis small muted">${esc(r.author || '')}${r.narrator ? ' · ' + esc(r.narrator) : ''}</span>
+              <span class="ellipsis small muted">${[r.series, r.year, r.duration ? human(r.duration * 60) : ''].filter(Boolean).map(esc).join(' · ')}</span>
+              ${have ? `<a class="tag ok" href="#/item/${have}">In your library ›</a>` : ''}
+            </span>
+          </div>
+          <button class="btn small" data-add="${i}" ${already ? 'disabled' : ''}>${already ? 'Added' : '＋ Add'}</button>
+        </li>`;
+      }).join('')}</ul>`;
+    $('#wish-close').onclick = () => { box.innerHTML = ''; };
+    box.querySelectorAll('[data-add]').forEach((b) => (b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Added';
+      entries = await shelves.addWish(results[+b.dataset.add]);
+      draw();
+    }));
+  };
 }
 
 // ---------- ITEM ----------
@@ -262,6 +573,7 @@ async function renderItem(id) {
   const draw = async () => {
     const p = await sync.getProgress(id);
     const dl = await downloads.getState(id);
+    const wish = await shelves.wishForItem(id);
     const isCur = player.currentItem()?.id === id;
     const st = player.state();
     const pct = p?.isFinished ? 1 : p?.progress || 0;
@@ -297,6 +609,10 @@ async function renderItem(id) {
       <div class="actions">
         <button class="btn primary wide" data-act="play">${isCur && st.playing ? '❚❚ Pause' : p?.currentTime && !p.isFinished ? '▶ Resume' : '▶ Play'}</button>
         ${dlHtml}
+        <div class="row two">
+          <button class="btn" data-act="addto">＋ Add to…</button>
+          <button class="btn ${wish ? 'on' : ''}" data-act="wish">${wish ? '♥ Want to read' : '♡ Want to read'}</button>
+        </div>
         <button class="btn" data-act="finish">${p?.isFinished ? 'Mark as not finished' : 'Mark as finished'}</button>
       </div>
       ${md.description ? `<details class="fold" data-fold="desc" ${open.desc ? 'open' : ''}><summary><span>Description</span></summary><div class="small fold-body">${esc(md.description.replace(/<[^>]+>/g, ' '))}</div></details>` : ''}
@@ -355,6 +671,15 @@ async function renderItem(id) {
     } else if (act === 'finish') {
       const p = await sync.getProgress(id);
       await sync.markFinished(item, !p?.isFinished);
+    } else if (act === 'addto') {
+      return addToSheet(item);
+    } else if (act === 'wish') {
+      const w = await shelves.wishForItem(id);
+      if (w) { await shelves.removeWish(w.id); toast('Removed from wish list'); }
+      else {
+        await shelves.addWish({ title: md.title, author: md.authorName, narrator: md.narratorName, series: md.seriesName, asin: md.asin, itemId: id });
+        toast('Added to your wish list');
+      }
     }
     draw();
   };
@@ -418,15 +743,13 @@ async function renderSettings() {
   const est = await downloads.storageEstimate();
   const dls = await downloads.allStates();
   const persisted = navigator.storage?.persisted ? await navigator.storage.persisted().catch(() => false) : false;
-  let libs = [];
-  if (navigator.onLine) { try { const r = await API.api('/api/libraries'); libs = r.libraries || r; } catch {} }
   if (currentRoute !== 'settings') return;
   const opt = (vals, cur) => vals.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v}s</option>`).join('');
   $('#view').innerHTML = `
     <div class="group">
       <div class="row-item"><span>Signed in as</span><b>${esc(a.username)}</b></div>
       <div class="row-item"><span>Server</span><span class="small muted ellipsis">${esc(a.server)}</span></div>
-      ${libs.length > 1 ? `<label class="row-item"><span>Library</span><select id="set-lib">${libs.map((l) => `<option value="${l.id}" ${l.id === a.libraryId ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>` : ''}
+      <div class="row-item"><span>Library</span><a href="#/library" class="muted">${esc(library.name || '')} · switch on the Library tab ›</a></div>
     </div>
     <div class="group">
       <h3>Sync</h3>
@@ -436,6 +759,7 @@ async function renderSettings() {
     </div>
     <div class="group">
       <h3>Player</h3>
+      <p class="small muted">You can also change these from the player: tap Skip, or press and hold a skip button.</p>
       <label class="row-item"><span>Skip back</span><select id="set-back">${opt([5, 10, 15, 30, 45, 60], p.skipBack)}</select></label>
       <label class="row-item"><span>Skip forward</span><select id="set-fwd">${opt([10, 15, 30, 45, 60, 90], p.skipForward)}</select></label>
       <label class="row-item"><span>Rewind 5s after a pause over 2 min</span><input type="checkbox" id="set-smart" ${p.smartRewind ? 'checked' : ''}></label>
@@ -462,8 +786,6 @@ async function renderSettings() {
   $('#set-fwd').onchange = (e) => player.savePrefs({ skipForward: +e.target.value });
   $('#set-smart').onchange = (e) => player.savePrefs({ smartRewind: e.target.checked });
   $('#set-keep').onchange = (e) => player.savePrefs({ keepAlive: +e.target.value });
-  const lib = $('#set-lib');
-  if (lib) lib.onchange = async (e) => { await API.setLibrary(e.target.value); library = { id: null, name: '', items: [], loadedAt: 0 }; await loadLibraryCache(); toast('Library switched'); };
   $('#view').querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
     if (confirm('Remove this download?')) { await downloads.remove(b.dataset.rm); renderSettings(); }
   }));
@@ -514,6 +836,7 @@ function renderPlayerUI() {
   }
   $('#p-total').textContent = `${human((st.duration - st.time) / st.rate)} left in book · ${Math.round((st.time / (st.duration || 1)) * 100)}%${st.offline ? ' · playing downloaded copy' : ''}`;
   $('#p-speed-val').textContent = st.rate.toFixed(st.rate * 10 % 1 ? 2 : 1) + '×';
+  $('#p-skip-val').textContent = `${st.skipBack} · ${st.skipForward}`;
   $('#p-sleep-val').textContent = !st.sleep ? 'Off' : st.sleep.type === 'chapter' ? 'Chapter' : clock(st.sleep.remaining / 1000);
   $('#p-sleep').classList.toggle('on', !!st.sleep);
   const err = $('#p-error');
@@ -550,6 +873,23 @@ function speedSheet() {
     if (d) { const v = Math.min(3, Math.max(0.5, player.state().rate + +d)); player.setRate(v); $('#speed-val').textContent = v.toFixed(2) + '×'; $('#speed-range').value = v; }
   });
   $('#speed-range').oninput = (e) => { player.setRate(+e.target.value); $('#speed-val').textContent = (+e.target.value).toFixed(2) + '×'; };
+}
+
+function skipSheet() {
+  const st = player.state();
+  const backs = [5, 10, 15, 20, 30, 45, 60];
+  const fwds = [10, 15, 20, 30, 45, 60, 90];
+  openSheet('Skip intervals', `
+    <h3 class="sheet-sub">Skip back</h3>
+    <div class="chips">${backs.map((v) => `<button class="chip ${v === st.skipBack ? 'on' : ''}" data-b="${v}">${v}s</button>`).join('')}</div>
+    <h3 class="sheet-sub">Skip forward</h3>
+    <div class="chips">${fwds.map((v) => `<button class="chip ${v === st.skipForward ? 'on' : ''}" data-f="${v}">${v}s</button>`).join('')}</div>
+    <p class="small muted">Also used by the lock screen and headphones. Tip: press and hold a skip button to open this.</p>`, (e) => {
+    const b = e.target.dataset.b, f = e.target.dataset.f;
+    if (!b && !f) return;
+    player.savePrefs(b ? { skipBack: +b } : { skipForward: +f });
+    e.target.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === e.target));
+  });
 }
 
 function sleepSheet() {
@@ -590,8 +930,18 @@ function wirePlayer() {
   $('#player-close').onclick = closePlayer;
   $('#p-open-item').onclick = () => { closePlayer(); location.hash = '#/item/' + player.currentItem().id; };
   $('#p-play').onclick = () => player.toggle();
-  $('#p-back').onclick = () => player.back();
-  $('#p-fwd').onclick = () => player.forward();
+  // Tap to skip; press and hold to change the interval.
+  for (const [sel, fn] of [['#p-back', player.back], ['#p-fwd', player.forward]]) {
+    const btn = $(sel);
+    let timer = null, held = false;
+    btn.addEventListener('pointerdown', () => { held = false; timer = setTimeout(() => { held = true; skipSheet(); }, 550); });
+    const cancel = () => clearTimeout(timer);
+    btn.addEventListener('pointerup', cancel);
+    btn.addEventListener('pointerleave', cancel);
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.onclick = () => { if (!held) fn(); held = false; };
+  }
+  $('#p-skip').onclick = skipSheet;
   $('#p-prev').onclick = () => player.prevChapter();
   $('#p-next').onclick = () => player.nextChapter();
   $('#p-speed').onclick = speedSheet;
@@ -639,6 +989,7 @@ function showLogin() {
 }
 
 async function startApp() {
+  libs = [];
   $('#login').hidden = true;
   $('#app').hidden = false;
   await loadLibraryCache();

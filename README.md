@@ -23,6 +23,10 @@ Then sign in with your server address (e.g. `https://abs.example.com/audiobooksh
 - Progress saves on the phone every few seconds and syncs to the server as listening sessions, so it shows up in the web client's stats. Offline listening is queued and sent when you reconnect.
 - Listening log: today / last 7 days, every session with time listened and position.
 - Per-book downloads for offline listening, resumable if interrupted. Remove them from the book page or Settings.
+- Library tab: switch libraries at the top, and browse by Books, Series, Collections or Playlists. Playlists and collections are the server's own, so they show up in the web client too. Play a series or playlist and the next book starts when one finishes.
+- “Add to…” on any book adds it to playlists (private) or collections (shared, if your account can edit).
+- Wish list: search Audible (through your server) for books you don't own yet, or tap “Want to read” on a book you have. Add notes, and see when a wished-for book shows up in one of your libraries. The list is saved in a private, empty playlist called “Wish list (Audiobook Client)” so it syncs across devices. Please don't delete that playlist.
+- Skip intervals can be changed right from the player: tap **Skip**, or press and hold a skip button.
 
 ## Limits (iOS web apps)
 
@@ -42,6 +46,7 @@ Plain HTML, CSS and JavaScript modules, no build step. GitHub Pages serves the r
 | `js/player.js` | Audio engine: multi-file books, chapters, speed, sleep timer, Media Session, error recovery |
 | `js/sync.js` | Local progress and listening sessions, synced with `POST /api/session/local-all` |
 | `js/downloads.js` | Offline downloads stored in IndexedDB in 4 MB pieces |
+| `js/shelves.js` | Libraries, series, collections, playlists and the wish list |
 | `js/db.js` | IndexedDB wrapper |
 | `sw.js` | Offline app shell and cover cache |
 

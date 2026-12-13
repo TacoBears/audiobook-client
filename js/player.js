@@ -75,6 +75,7 @@ export function state() {
     sleep: sleepInfo(),
     skipBack: S.skipBack,
     skipForward: S.skipForward,
+    queue: S.queue ? { name: S.queue.name, ids: S.queue.ids } : null,
   };
 }
 export function currentItem() { return S.item; }
@@ -97,7 +98,9 @@ function trackIndexAt(t) {
 }
 
 // ---------- loading ----------
-export async function load(item, { startTime = null, autoplay = false } = {}) {
+// queue: { name, ids, load(id) } plays the next book in a playlist when one finishes.
+export async function load(item, { startTime = null, autoplay = false, queue = null } = {}) {
+  S.queue = queue;
   if (S.item && S.item.id !== item.id) {
     await savePosition();
     pauseInternal();
@@ -456,10 +459,21 @@ audio.addEventListener('ended', async () => {
     await setTrack(next, S.tracks[next].startOffset);
     if (S.wantPlaying) audio.play().catch((e) => recover('next track: ' + e.message));
   } else {
+    const wasPlaying = S.wantPlaying;
     S.wantPlaying = false;
     await savePosition();
     await sync.markFinished(S.item, true);
     emit();
+    // Playing a playlist: move on to the next book.
+    const q = S.queue;
+    const nextId = q ? q.ids[q.ids.indexOf(S.item.id) + 1] : null;
+    if (q && nextId && wasPlaying) {
+      try {
+        const next = await q.load(nextId);
+        const p = await sync.getProgress(nextId);
+        await load(next, { startTime: p?.isFinished ? 0 : null, autoplay: true, queue: q });
+      } catch (e) { console.warn('Next in playlist failed', e); }
+    }
   }
 });
 
