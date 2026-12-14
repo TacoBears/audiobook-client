@@ -328,8 +328,10 @@ async function drawShelfList(body, kind) {
   const list = await SHELF[kind].load(libId);
   if (currentRoute !== 'library' || libView !== kind) return;
   const canMake = kind === 'playlists' || (kind === 'collections' && (await shelves.canEditCollections()));
+  const noPerm = kind === 'collections' && !canMake;
   body.innerHTML = `
     ${canMake ? `<div class="pad"><button class="btn wide" id="new-shelf">＋ New ${kind === 'playlists' ? 'playlist' : 'collection'}</button></div>` : ''}
+    ${noPerm ? `<p class="small muted pad">Collections are shared with everyone, so Audiobookshelf only lets accounts with the “Can Update” permission create or change them. The server admin can turn that on for you under Settings → Users. Playlists work for everyone.</p>` : ''}
     ${list.length ? `<div class="grid">${list.map((x) => {
       const done = x.books.filter((b) => progMap.get(b.id)?.isFinished).length;
       return `<a class="card-book" href="#/${SHELF[kind].single}/${x.id}">

@@ -238,3 +238,28 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .check-list.pick { max-height: 50vh; overflow-y: auto; }
 .sheet-actions { display: flex; gap: 10px; margin-top: 12px; }
 .sheet-actions .btn { flex: 1; }
+
+/* Phone turned sideways: cover on the left, everything else on the right. */
+@media (orientation: landscape) and (max-height: 560px) {
+  .player {
+    display: grid;
+    grid-template-columns: minmax(0, 40%) minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto auto 1fr;
+    column-gap: 28px;
+    align-content: center;
+    padding: calc(var(--safe-t) + 6px) calc(env(safe-area-inset-right, 0px) + 20px) calc(var(--safe-b) + 8px) calc(env(safe-area-inset-left, 0px) + 20px);
+    overflow: hidden;
+  }
+  .player-top { grid-column: 2; grid-row: 1; justify-content: space-between; }
+  .player-cover { grid-column: 1; grid-row: 1 / span 6; padding: 0; align-self: center; }
+  .player-cover img { max-height: calc(100vh - var(--safe-t) - var(--safe-b) - 24px); max-width: 100%; width: auto; height: auto; }
+  .player-meta { grid-column: 2; margin: 0 0 4px; }
+  .p-chapter { font-size: 17px; }
+  .scrub, .controls, #p-error, .player-tools { grid-column: 2; }
+  .controls { margin: 6px 0 4px; }
+  .play-btn { width: 60px; height: 60px; font-size: 22px; }
+  .player-tools { margin-top: 0; }
+  .tool { padding: 4px 8px; }
+  .player-top-title { display: none; }
+  #player-close { font-size: 26px; }
+}
