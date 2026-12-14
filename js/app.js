@@ -340,14 +340,53 @@ async function drawShelfList(body, kind) {
     }).join('')}</div>` : `<p class="muted pad">${SHELF[kind].empty}</p>`}`;
   const nb = $('#new-shelf');
   if (nb) nb.onclick = async () => {
+    if (!navigator.onLine) return toast('You need to be online to do this.');
     const name = prompt(kind === 'playlists' ? 'Playlist name' : 'Collection name');
     if (!name?.trim()) return;
+    // The server won't create an empty collection, so pick its books first.
+    const ids = await pickBooks(`Add books to “${name.trim()}”`, kind === 'collections');
+    if (!ids) return;
     try {
-      const made = kind === 'playlists' ? await shelves.createPlaylist(libId, name.trim()) : await shelves.createCollection(libId, name.trim());
-      toast(kind === 'playlists' ? 'Playlist created. Add books from their pages.' : 'Collection created. Add books from their pages.');
+      const made = kind === 'playlists' ? await shelves.createPlaylist(libId, name.trim(), ids) : await shelves.createCollection(libId, name.trim(), ids);
+      toast(`Created “${name.trim()}” with ${ids.length} book${ids.length === 1 ? '' : 's'}`);
       if (made?.id) location.hash = `#/${SHELF[kind].single}/${made.id}`; else renderLibrary(kind);
     } catch (e) { toast(e.message); }
   };
+}
+
+// Sheet for choosing books from the current library. Resolves to an array of
+// ids, or null if cancelled. With `required`, at least one must be picked.
+function pickBooks(title, required) {
+  return new Promise((resolve) => {
+    const chosen = new Set();
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; $('#sheet-backdrop').onclick = closeSheet; closeSheet(); resolve(v); };
+    openSheet(title, `
+      <input id="pick-q" type="search" placeholder="Search this library" autocorrect="off" class="wide-input">
+      <ul class="check-list pick" id="pick-list"></ul>
+      <div class="sheet-actions">
+        <button class="btn" id="pick-cancel">Cancel</button>
+        <button class="btn primary" id="pick-done">${required ? 'Create' : 'Create'} <span id="pick-n"></span></button>
+      </div>`, () => {});
+    const draw = () => {
+      const q = $('#pick-q').value.toLowerCase().trim();
+      const list = library.items.filter((i) => !q || `${i.title} ${i.author} ${i.series}`.toLowerCase().includes(q)).slice(0, 200);
+      $('#pick-list').innerHTML = list.map((i) => `<li class="check-row ${chosen.has(i.id) ? 'on' : ''}" data-pick="${i.id}"><span class="check">${chosen.has(i.id) ? '✓' : ''}</span><span class="ellipsis">${esc(i.title)}<br><span class="small muted">${esc(i.author)}</span></span></li>`).join('') || '<p class="muted small">No matches.</p>';
+      $('#pick-n').textContent = chosen.size ? `(${chosen.size})` : '';
+      $('#pick-done').disabled = required && !chosen.size;
+    };
+    draw();
+    $('#pick-q').oninput = draw;
+    $('#pick-list').onclick = (e) => {
+      const li = e.target.closest('[data-pick]');
+      if (!li) return;
+      chosen.has(li.dataset.pick) ? chosen.delete(li.dataset.pick) : chosen.add(li.dataset.pick);
+      draw();
+    };
+    $('#pick-cancel').onclick = () => finish(null);
+    $('#pick-done').onclick = () => finish([...chosen]);
+    $('#sheet-backdrop').onclick = () => finish(null);
+  });
 }
 
 // Series / collection / playlist page

@@ -234,3 +234,7 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .check-row.on .check { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
 .check-row.new { color: var(--accent); }
 .check-row.new .check { border-style: dashed; border-color: var(--accent); }
+.wide-input { width: 100%; margin-bottom: 6px; }
+.check-list.pick { max-height: 50vh; overflow-y: auto; }
+.sheet-actions { display: flex; gap: 10px; margin-top: 12px; }
+.sheet-actions .btn { flex: 1; }
