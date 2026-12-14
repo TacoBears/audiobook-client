@@ -188,8 +188,12 @@ async function currentWishes() {
 }
 
 export async function addWish(entry) {
+  return addWishes([entry]);
+}
+
+export async function addWishes(list) {
   const entries = await currentWishes();
-  const e = {
+  const made = list.map((entry) => ({
     id: crypto.randomUUID(),
     title: clean(entry.title, 200),
     author: clean(entry.author, 200),
@@ -198,10 +202,11 @@ export async function addWish(entry) {
     asin: clean(entry.asin, 20),
     cover: /^https:\/\//.test(entry.cover || '') ? clean(entry.cover, 500) : '',
     note: clean(entry.note, 500),
+    isbn: clean(entry.isbn, 20),
     itemId: entry.itemId || null,
     addedAt: Date.now(),
-  };
-  return saveWishlist([e, ...entries]);
+  }));
+  return saveWishlist([...made, ...entries]);
 }
 
 export async function updateWish(id, changes) {

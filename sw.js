@@ -1,12 +1,12 @@
 // App shell cache so the app opens with no connection, plus a cache of cover
 // images (keyed without the token, which changes every hour). Audio is never
 // cached here: downloaded books live in IndexedDB.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const SHELL = `shell-${VERSION}`;
 const COVERS = 'covers-v1';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/app.js', 'js/api.js', 'js/db.js', 'js/sync.js', 'js/player.js', 'js/downloads.js', 'js/shelves.js',
+  'js/app.js', 'js/api.js', 'js/db.js', 'js/sync.js', 'js/player.js', 'js/downloads.js', 'js/shelves.js', 'js/goodreads.js',
   'icons/icon.svg', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

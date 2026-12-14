@@ -4,6 +4,7 @@ import * as sync from './sync.js';
 import * as player from './player.js';
 import * as downloads from './downloads.js';
 import * as shelves from './shelves.js';
+import * as goodreads from './goodreads.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -543,6 +544,7 @@ async function drawWishlist(body) {
             <span class="row wrap tight">
               ${have ? `<a class="tag ok" href="#/item/${have}">${e.itemId ? 'In your library' : 'Now in your library'} ›</a>` : `<span class="tag">Not owned</span>`}
               ${e.asin ? `<a class="tag" href="https://www.audible.com/pd/${encodeURIComponent(e.asin)}" target="_blank" rel="noopener">Audible ↗</a>` : ''}
+              <a class="tag" href="${goodreads.link(e)}" target="_blank" rel="noopener">Goodreads ↗</a>
             </span>
           </span>
         </div>
@@ -643,6 +645,7 @@ async function renderItem(id) {
           ${md.narratorName ? `<div class="small muted">Narrated by ${esc(md.narratorName)}</div>` : ''}
           ${md.seriesName ? `<div class="small muted">${esc(md.seriesName)}</div>` : ''}
           <div class="small muted">${human(item.media.duration)} · ${chs.length} chapters</div>
+          <a class="tag gr" href="${goodreads.link({ isbn: md.isbn, title: md.title, author: md.authorName })}" target="_blank" rel="noopener">Goodreads ↗</a>
         </div>
       </div>
       <div class="pbar big"><div style="width:${Math.round(pct * 100)}%"></div></div>
@@ -814,6 +817,13 @@ async function renderSettings() {
       ${dls.map((d) => `<div class="row-item"><a href="#/item/${d.itemId}" class="ellipsis">${esc(d.title)}</a><span class="small muted">${bytes(downloads.downloadedBytes(d))}${d.status === 'done' ? '' : ' · ' + d.status}</span><button class="btn small" data-rm="${d.itemId}">Remove</button></div>`).join('') || '<p class="small muted">No downloads.</p>'}
     </div>
     <div class="group">
+      <h3>Goodreads</h3>
+      <p class="small muted">Goodreads has no public API, so this works with files. On goodreads.com open <b>My Books → Import and export</b>.</p>
+      <label class="btn wide file-btn">Import a Goodreads export…<input type="file" id="gr-import" accept=".csv,text/csv" hidden></label>
+      <div id="gr-plan"></div>
+      <button class="btn wide" id="gr-export">Export finished books and wish list for Goodreads</button>
+    </div>
+    <div class="group">
       <button class="btn wide danger" id="logout">Sign out</button>
       <p class="small muted center">Audiobook Client ${API.APP_VERSION}. Signing out keeps downloads; sign back in to the same server to use them.</p>
     </div>`;
@@ -830,6 +840,47 @@ async function renderSettings() {
   $('#view').querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
     if (confirm('Remove this download?')) { await downloads.remove(b.dataset.rm); renderSettings(); }
   }));
+  $('#gr-import').onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const box = $('#gr-plan');
+    box.innerHTML = `<p class="small muted">Reading ${esc(file.name)} and matching against your libraries…</p>`;
+    let plan;
+    try { plan = await goodreads.planImport(await file.text()); } catch (err) { box.innerHTML = `<p class="error">${esc(err.message)}</p>`; return; }
+    const finishable = plan.toFinish.filter((f) => !f.started);
+    const startedN = plan.toFinish.length - finishable.length;
+    box.innerHTML = `
+      <div class="gr-plan">
+        <p class="small">${plan.total} books in the file.</p>
+        <label class="row-item"><span><b>${plan.toWish.length}</b> want-to-read books to add to your wish list${plan.toWish.some((w) => w.itemId) ? ` (${plan.toWish.filter((w) => w.itemId).length} are already in a library)` : ''}</span><input type="checkbox" id="gr-wish" ${plan.toWish.length ? 'checked' : 'disabled'}></label>
+        <label class="row-item"><span><b>${finishable.length}</b> books you've read on Goodreads to mark finished here${startedN ? `. ${startedN} you've started here are left alone` : ''}</span><input type="checkbox" id="gr-finish" ${finishable.length ? 'checked' : 'disabled'}></label>
+        <p class="small muted">${plan.alreadyFinished} already finished here. ${plan.readNotOwned} read books aren't in your libraries.</p>
+        ${finishable.length ? `<details class="small"><summary>Books that will be marked finished</summary><ul>${finishable.map((f) => `<li>${esc(f.title)} <span class="muted">· ${esc(f.author)}</span></li>`).join('')}</ul></details>` : ''}
+        <div class="sheet-actions"><button class="btn" id="gr-cancel">Cancel</button><button class="btn primary" id="gr-apply" ${plan.toWish.length || finishable.length ? '' : 'disabled'}>Import</button></div>
+      </div>`;
+    $('#gr-cancel').onclick = () => (box.innerHTML = '');
+    $('#gr-apply').onclick = async () => {
+      if (!navigator.onLine) return toast('You need to be online to import.');
+      $('#gr-apply').disabled = true; $('#gr-apply').textContent = 'Importing…';
+      const r = await goodreads.applyImport(plan, { wish: $('#gr-wish').checked, finish: $('#gr-finish').checked });
+      box.innerHTML = `<p class="small">Done: ${r.wishAdded} added to your wish list, ${r.finished} marked finished${r.failed ? `, ${r.failed} failed` : ''}.</p>`;
+    };
+  };
+  $('#gr-export').onclick = async () => {
+    const { csv, read, toRead } = await goodreads.buildExport();
+    if (!read && !toRead) return toast('Nothing to export yet.');
+    const file = new File([csv], 'audiobooks-for-goodreads.csv', { type: 'text/csv' });
+    try {
+      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: 'Goodreads import' }); }
+      else {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      }
+      toast(`${read} read and ${toRead} want-to-read books. Upload this file on Goodreads → Import and export.`, 5000);
+    } catch (err) { if (err.name !== 'AbortError') toast(err.message); }
+  };
   $('#logout').onclick = async () => {
     if (!confirm('Sign out?')) return;
     await player.pause();

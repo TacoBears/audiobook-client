@@ -26,6 +26,7 @@ Then sign in with your server address (e.g. `https://abs.example.com/audiobooksh
 - Library tab: switch libraries at the top, and browse by Books, Series, Collections or Playlists. Playlists and collections are the server's own, so they show up in the web client too. Play a series or playlist and the next book starts when one finishes.
 - “Add to…” on any book adds it to playlists (private) or collections (shared, if your account can edit).
 - Wish list: search Audible (through your server) for books you don't own yet, or tap “Want to read” on a book you have. Add notes, and see when a wished-for book shows up in one of your libraries. The list is saved in a private, empty playlist called “Wish list (Audiobook Client)” so it syncs across devices. Please don't delete that playlist.
+- Goodreads: every book and wish-list entry links to Goodreads. In Settings you can import your Goodreads export (want-to-read goes to the wish list, read books you own get marked finished) and export finished books and the wish list as a file Goodreads can import. Goodreads has had no public API since 2020, so there's no automatic sync.
 - Skip intervals can be changed right from the player: tap **Skip**, or press and hold a skip button.
 
 ## Limits (iOS web apps)

@@ -263,3 +263,8 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
   .player-top-title { display: none; }
   #player-close { font-size: 26px; }
 }
+.tag.gr { align-self: flex-start; margin-top: 4px; color: #e9d8b5; background: #3a3226; }
+.file-btn { display: block; text-align: center; margin-top: 8px; cursor: pointer; }
+.gr-plan { background: var(--bg3); border-radius: 12px; padding: 4px 12px 12px; margin-top: 10px; }
+.gr-plan .row-item span { flex: 1; font-size: 14px; }
+.gr-plan ul { padding-left: 18px; max-height: 30vh; overflow-y: auto; }
