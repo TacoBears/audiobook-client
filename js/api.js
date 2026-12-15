@@ -8,7 +8,7 @@
 
 import { kv } from './db.js';
 
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.3.2';
 
 let auth = null; // { server, accessToken, refreshToken, userId, username, libraryId }
 let refreshing = null;
@@ -56,6 +56,29 @@ export function parseServerInput(input) {
   return { server: url.origin + path, libraryId };
 }
 
+// Works out why a login request failed. A "no-cors" request succeeds whenever
+// the server is reachable, even if it doesn't allow this site, so comparing it
+// with a normal request tells a network problem apart from a CORS setting.
+async function diagnose(server) {
+  const origin = location.origin;
+  let reachable = false;
+  try {
+    await fetch(server + '/status', { mode: 'no-cors', credentials: 'omit', cache: 'no-store' });
+    reachable = true;
+  } catch {}
+  if (!reachable) {
+    return "Couldn't reach the server at all. Check the address (including any /audiobookshelf part) and, if it's private, that Tailscale or your VPN is connected.";
+  }
+  try {
+    const r = await fetch(server + '/status', { credentials: 'omit', cache: 'no-store' });
+    const st = r.ok ? await r.json().catch(() => null) : null;
+    if (!st || !('isInit' in st || 'app' in st)) {
+      return `Something answered at ${server}, but it isn't Audiobookshelf. Check the address, including any path like /audiobookshelf.`;
+    }
+  } catch {}
+  return `The server is reachable but it is blocking this app. In the Audiobookshelf web client, an admin needs to open Settings, add ${origin} under "CORS allowed origins" (exactly that, no slash at the end), and save. Then try again.`;
+}
+
 function decodeJwt(token) {
   try {
     const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
@@ -80,10 +103,7 @@ export async function login(serverInput, username, password) {
       body: JSON.stringify({ username, password }),
     });
   } catch (e) {
-    throw new Error(
-      "Couldn't reach the server. Check the address, that Tailscale is connected, " +
-      'and that the server admin added https://tacobears.github.io under Settings → CORS allowed origins.'
-    );
+    throw new Error(await diagnose(server));
   }
   if (res.status === 401) throw new Error('Wrong username or password.');
   if (res.status === 429) throw new Error('Too many login attempts. Wait a few minutes and try again.');
