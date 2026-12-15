@@ -8,7 +8,7 @@
 
 import { kv } from './db.js';
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.1';
 
 let auth = null; // { server, accessToken, refreshToken, userId, username, libraryId }
 let refreshing = null;

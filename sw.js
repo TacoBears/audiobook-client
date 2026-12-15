@@ -1,7 +1,7 @@
 // App shell cache so the app opens with no connection, plus a cache of cover
 // images (keyed without the token, which changes every hour). Audio is never
 // cached here: downloaded books live in IndexedDB.
-const VERSION = 'v7';
+const VERSION = 'v8';
 const SHELL = `shell-${VERSION}`;
 const COVERS = 'covers-v1';
 const FILES = [

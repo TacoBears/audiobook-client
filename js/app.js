@@ -411,7 +411,7 @@ async function renderShelf(kind, id) {
     <div class="shelf-head">
       <div class="small muted">${kind === 'series' ? 'Series' : kind === 'collection' ? 'Collection · shared' : 'Playlist · private'} · ${shelf.books.length} book${shelf.books.length === 1 ? '' : 's'} · ${human(total)}</div>
       ${shelf.description ? `<p class="small">${esc(shelf.description)}</p>` : ''}
-      ${next ? `<button class="btn primary wide" id="shelf-play">▶ ${nextP?.currentTime > 5 && !nextP.isFinished ? 'Resume' : 'Play'} ${esc(next.title)}</button>` : ''}
+      ${next ? `<button class="btn primary wide" id="shelf-play">▶︎ ${nextP?.currentTime > 5 && !nextP.isFinished ? 'Resume' : 'Play'} ${esc(next.title)}</button>` : ''}
       ${canEdit ? `<div class="row wrap"><button class="btn small" id="shelf-edit">${kind === 'playlist' ? 'Edit / reorder' : 'Edit'}</button><button class="btn small" id="shelf-rename">Rename</button><button class="btn small danger" id="shelf-delete">Delete</button></div>` : ''}
     </div>
     <ol class="book-list ${kind === 'playlist' ? 'numbered' : ''}" id="shelf-list"></ol>`;
@@ -651,7 +651,7 @@ async function renderItem(id) {
       <div class="pbar big"><div style="width:${Math.round(pct * 100)}%"></div></div>
       <div class="small muted pad-s">${p?.isFinished ? 'Finished' : p?.currentTime ? `${clock(p.currentTime)} of ${clock(item.media.duration)} · ${human(item.media.duration - p.currentTime)} left` : 'Not started'}</div>
       <div class="actions">
-        <button class="btn primary wide" data-act="play">${isCur && st.playing ? '❚❚ Pause' : p?.currentTime && !p.isFinished ? '▶ Resume' : '▶ Play'}</button>
+        <button class="btn primary wide" data-act="play">${isCur && st.playing ? '❚❚ Pause' : p?.currentTime && !p.isFinished ? '▶︎ Resume' : '▶︎ Play'}</button>
         ${dlHtml}
         <div class="row two">
           <button class="btn" data-act="addto">＋ Add to…</button>
@@ -909,7 +909,7 @@ function renderPlayerUI() {
     $('#p-book').textContent = md.title + (md.authorName ? ' · ' + md.authorName : '');
     $('#p-book-small').textContent = md.title;
   }
-  const playIcon = st.loading && st.wantPlaying ? '<span class="spinner"></span>' : st.playing || st.wantPlaying ? '❚❚' : '▶';
+  const playIcon = st.loading && st.wantPlaying ? '<span class="spinner"></span>' : st.playing || st.wantPlaying ? '❚❚' : '▶︎';
   $('#mini-play').innerHTML = playIcon;
   $('#p-play').innerHTML = playIcon;
   $('#mini-back').textContent = `↺${st.skipBack}`;
