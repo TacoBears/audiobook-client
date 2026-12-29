@@ -160,7 +160,7 @@ async function route() {
   closeSheet();
   const tab = ['series', 'collection', 'playlist'].includes(name) ? 'library' : name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
-  $('#back-btn').hidden = !['item', 'series', 'collection', 'playlist'].includes(name);
+  $('#back-btn').hidden = !['item', 'series', 'collection', 'playlist'].includes(name) && !(name === 'log' && arg);
   window.scrollTo(0, 0);
   try { await fn(arg); } catch (e) {
     console.error(e);
@@ -213,6 +213,7 @@ async function renderHome() {
 // ---------- LIBRARY ----------
 let libQuery = '';
 let libSort = 'title';
+let redrawBooks = null;
 let libView = 'books';
 let libs = [];
 const LIB_VIEWS = [['books', 'Books'], ['series', 'Series'], ['collections', 'Collections'], ['playlists', 'Playlists']];
@@ -282,6 +283,7 @@ async function drawBooks(body) {
         <option value="title">Title</option>
         <option value="author">Author</option>
         <option value="added">Recently added</option>
+        <option value="played">Recently played</option>
       </select>
     </div>
     <div id="lib-count" class="small muted pad"></div>
@@ -294,6 +296,12 @@ async function drawBooks(body) {
     list = [...list];
     if (libSort === 'author') list.sort((a, b) => a.author.localeCompare(b.author) || a.title.localeCompare(b.title));
     else if (libSort === 'added') list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    else if (libSort === 'played') {
+      // Last time each book's progress moved, here or on another device. Books
+      // never started keep their title order at the end.
+      const last = (i) => { const p = progMap.get(i.id); return p && (p.isFinished || p.currentTime > 0) ? p.updatedAt || 0 : 0; };
+      list.sort((a, b) => last(b) - last(a));
+    }
     if (!$('#lib-count')) return;
     $('#lib-count').textContent = library.items.length
       ? `${list.length} of ${library.items.length} books`
@@ -310,6 +318,7 @@ async function drawBooks(body) {
     }).join('') + (list.length > 300 ? `<p class="muted small pad">Showing the first 300. Search to narrow it down.</p>` : '');
   };
   draw();
+  redrawBooks = draw;
   $('#lib-search').addEventListener('input', (e) => { libQuery = e.target.value; draw(); });
   $('#lib-sort').addEventListener('change', (e) => { libSort = e.target.value; draw(); });
   if (navigator.onLine && Date.now() - library.loadedAt > 5 * 60 * 1000) {
@@ -666,6 +675,7 @@ async function renderItem(id) {
           <button class="btn ${wish ? 'on' : ''}" data-act="wish">${wish ? '♥ Want to read' : '♡ Want to read'}</button>
         </div>
         <button class="btn" data-act="finish">${p?.isFinished ? 'Mark as not finished' : 'Mark as finished'}</button>
+        <a class="btn" href="#/log/${id}">Listening log ›</a>
       </div>
       ${md.description ? `<details class="fold" data-fold="desc" ${open.desc ? 'open' : ''}><summary><span>Description</span></summary><div class="small fold-body">${esc(md.description.replace(/<[^>]+>/g, ' '))}</div></details>` : ''}
       ${chs.length ? (() => {
@@ -752,12 +762,15 @@ function listen(target, type, fn) {
 }
 
 // ---------- LOG ----------
-async function renderLog() {
+// The whole log, or one book's when opened from its page.
+async function renderLog(itemId) {
   setTitle('Listening log');
   const view = $('#view');
   view.innerHTML = `<div class="empty muted">Loading…</div>`;
-  const { sessions, online } = await sync.listeningLog();
-  if (currentRoute !== 'log') return;
+  const hash = location.hash;
+  const { sessions, online } = itemId ? await sync.itemLog(itemId) : await sync.listeningLog();
+  if (location.hash !== hash) return;
+  const book = itemId && (libEntry(itemId)?.title || (await db.get('items', itemId))?.media.metadata.title || sessions[0]?.displayTitle || '');
   const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
   const startOfWeek = new Date(startOfToday); startOfWeek.setDate(startOfWeek.getDate() - 6);
   const sum = (from) => sessions.filter((s) => (s.updatedAt || 0) >= from.getTime()).reduce((n, s) => n + (s.timeListening || 0), 0);
@@ -769,19 +782,21 @@ async function renderLog() {
   }
   const device = (s) => s._local ? 'This phone' : s.deviceInfo?.clientName === 'Audiobook Client (web)' ? 'This app' : (s.deviceInfo?.clientName || s.deviceInfo?.browserName || s.mediaPlayer || '');
   view.innerHTML = `
+    ${itemId ? `<h2 class="section">${esc(book)}</h2>` : ''}
     <div class="stats">
-      <div><b>${human(sum(startOfToday))}</b><span>Today</span></div>
-      <div><b>${human(sum(startOfWeek))}</b><span>Last 7 days</span></div>
+      ${itemId ? `<div><b>${human(sum(new Date(0)))}</b><span>Total listened</span></div>
+      <div><b>${sessions.length}</b><span>Session${sessions.length === 1 ? '' : 's'}</span></div>` : `<div><b>${human(sum(startOfToday))}</b><span>Today</span></div>
+      <div><b>${human(sum(startOfWeek))}</b><span>Last 7 days</span></div>`}
     </div>
-    ${online ? '' : `<p class="small muted pad">Offline: showing sessions recorded on this phone only.</p>`}
+    ${online ? '' : `<p class="small muted pad">${navigator.onLine ? "Couldn't reach the server" : 'Offline'}: showing sessions recorded on this phone only.</p>`}
     ${sessions.length ? [...groups.entries()].map(([day, list]) => `
       <h3 class="section">${esc(dayLabel(day))} <span class="muted small">${human(list.reduce((n, s) => n + (s.timeListening || 0), 0))}</span></h3>
       <ul class="log">${list.map((s) => `
-        <li><a href="#/item/${s.libraryItemId}">
-          <div class="ellipsis b">${esc(s.displayTitle)}</div>
+        <li><a ${itemId ? '' : `href="#/item/${s.libraryItemId}"`}>
+          ${itemId ? '' : `<div class="ellipsis b">${esc(s.displayTitle)}</div>`}
           <div class="small muted">${human(s.timeListening)} · ${clock(s.startTime)} → ${clock(s.currentTime)} · ${new Date(s.startedAt || s.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
           <div class="small muted">${esc(device(s))}${s._local ? (s._synced ? ' · synced' : ' · <span class="warn">waiting to sync</span>') : ''}</div>
-        </a></li>`).join('')}</ul>`).join('') : `<div class="empty muted">No listening yet.</div>`}
+        </a></li>`).join('')}</ul>`).join('') : `<div class="empty muted">${itemId ? 'No listening recorded for this book yet.' : 'No listening yet.'}</div>`}
   `;
 }
 
@@ -1110,6 +1125,7 @@ async function backgroundRefresh() {
       await refreshLibrary();
       if (currentRoute === 'home' || currentRoute === 'library') route();
     } else if (currentRoute === 'home') route();
+    else if (currentRoute === 'library' && libView === 'books' && libSort === 'played') { await loadProgMap(); redrawBooks?.(); }
     await sync.pruneSessions();
   } catch (e) {
     if (e instanceof API.AuthError) { toast(e.message); await API.logout(); showLogin(); }

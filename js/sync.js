@@ -218,9 +218,7 @@ export async function pullServerProgress() {
 
 // Server copy of the listening log, merged with local sessions that haven't synced.
 export async function listeningLog(page = 0) {
-  const local = (await db.all('sessions'))
-    .filter((s) => s.timeListening >= 1)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const local = await localLog();
   let server = [];
   let total = 0;
   let online = true;
@@ -229,15 +227,37 @@ export async function listeningLog(page = 0) {
     server = res.sessions || [];
     total = res.total || server.length;
   } catch { online = false; }
+  return { sessions: mergeLog(local, server), online, total };
+}
+
+// Every session for one book, merged the same way.
+export async function itemLog(itemId) {
+  const local = (await localLog()).filter((s) => s.libraryItemId === itemId);
+  const server = [];
+  let online = true;
+  try {
+    for (let page = 0; ; page++) {
+      const res = await api(`/api/me/item/listening-sessions/${itemId}?itemsPerPage=100&page=${page}`);
+      server.push(...(res.sessions || []));
+      if (!res.sessions?.length || server.length >= (res.total || 0)) break;
+    }
+  } catch { online = false; }
+  return { sessions: mergeLog(local, server), online };
+}
+
+async function localLog() {
+  return (await db.all('sessions')).filter((s) => s.timeListening >= 1);
+}
+
+function mergeLog(local, server) {
   const ids = new Set(server.map((s) => s.id));
-  const merged = [
+  return [
     ...local.filter((s) => !ids.has(s.id)).map((s) => ({ ...s, _local: true })),
     ...server.map((s) => {
       const l = local.find((x) => x.id === s.id);
       return l && l.updatedAt > s.updatedAt ? { ...l, _local: true } : s;
     }),
   ].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  return { sessions: merged, online, total };
 }
 
 // Keep the local log from growing forever: drop synced sessions older than 60 days.
