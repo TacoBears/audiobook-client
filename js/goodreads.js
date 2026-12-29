@@ -32,43 +32,63 @@ const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g,
   .toLowerCase().replace(/&/g, ' and ').replace(/['\u2019]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const RETRY_MISS = 30 * 24 * 3600 * 1000;
 
-// Picks the book's Goodreads id out of Open Library results. Only an exact
-// title and matching author count: a search page beats the wrong book.
-export function pickGoodreadsId(docs, title, author) {
+// Finds the work in Open Library results. Only an exact title and matching
+// author count: a search page beats the wrong book.
+export function pickWork(docs, title, author) {
   const want = norm(cleanTitle(title));
   const ln = norm(firstAuthor(author)).split(' ').pop();
   if (!want || !ln) return null;
-  for (const d of docs || []) {
-    const titles = [norm(d.title), norm(`${d.title || ''} ${d.subtitle || ''}`)];
-    if (!titles.includes(want)) continue;
-    if (!(d.author_name || []).some((a) => norm(a).split(' ').includes(ln))) continue;
-    const id = (d.id_goodreads || []).find((x) => /^\d+$/.test(x));
-    if (id) return id;
+  return (docs || []).find((d) => [d.title, cleanTitle(d.title), `${d.title} ${d.subtitle || ''}`].some((t) => norm(t) === want)
+    && (d.author_name || []).some((n) => norm(n).split(' ').includes(ln))
+    && /^\/works\/OL\d+W$/.test(d.key)) || null;
+}
+
+// A work lists every translation, so choose an edition with the book's own
+// title, English first. Goodreads opens the right page from an ISBN. Its ids
+// listed here can be dead, so they only show that Goodreads has the edition.
+// Self-published 979-8 ISBNs are skipped: Goodreads may not have them.
+export function pickEdition(editions, titles) {
+  const want = titles.map((t) => norm(cleanTitle(t)));
+  let best = null, bestScore = -1;
+  for (const e of editions || []) {
+    if (![e.title, `${e.title} ${e.subtitle || ''}`].some((t) => want.includes(norm(cleanTitle(t))))) continue;
+    const id = (e.identifiers?.goodreads || []).find((x) => /^\d+$/.test(x));
+    const isbn = [...(e.isbn_13 || []), ...(e.isbn_10 || [])].map(digits).find((x) => (x.length === 13 || x.length === 10) && !x.startsWith('9798'));
+    if (!id && !isbn) continue;
+    const langs = (e.languages || []).map((l) => l.key);
+    const score = (langs.includes('/languages/eng') ? 16 : langs.length ? 0 : 8) + (isbn ? 4 : 0) + (id ? 2 : 0) + (e.physical_format ? 1 : 0);
+    if (score > bestScore) { bestScore = score; best = `https://www.goodreads.com/book/${isbn ? 'isbn/' + isbn : 'show/' + id}`; }
   }
-  return null;
+  return best;
+}
+
+async function openLibrary(path) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const res = await fetch('https://openlibrary.org' + path, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
+    if (!res.ok) throw new Error(`Open Library HTTP ${res.status}`);
+    return await res.json();
+  } finally { clearTimeout(timer); }
 }
 
 // The book's own Goodreads page, or null when it can't be found. Goodreads has
-// no lookup for apps, so this asks Open Library, which lists Goodreads ids.
+// no lookup for apps, so this asks Open Library. Answers are kept on the phone.
 export async function directLink({ title, author } = {}) {
   const t = cleanTitle(title), a = firstAuthor(author);
   if (!t || !a) return null;
-  const key = `goodreads:${norm(t)}|${norm(a)}`;
-  const hit = await kv.get(key);
-  if (hit && (hit.id || Date.now() - hit.at < RETRY_MISS)) return hit.id ? bookUrl(hit.id) : null;
-  if (!navigator.onLine) return null;
-  const qs = new URLSearchParams({ title: t, author: a, fields: 'title,subtitle,author_name,id_goodreads', limit: '10' });
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 10000);
   try {
-    const res = await fetch(`https://openlibrary.org/search.json?${qs}`, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
-    if (!res.ok) return null;
-    const id = pickGoodreadsId((await res.json()).docs, title, author);
-    await kv.set(key, { id, at: Date.now() });
-    return id ? bookUrl(id) : null;
-  } catch { return null; } finally { clearTimeout(timer); }
+    const key = `goodreads:${norm(t)}|${norm(a)}`;
+    const hit = await kv.get(key);
+    if (hit && (hit.url || Date.now() - hit.at < RETRY_MISS)) return hit.url;
+    if (!navigator.onLine) return null;
+    const qs = new URLSearchParams({ title: t, author: a, fields: 'key,title,subtitle,author_name', limit: '10' });
+    const work = pickWork((await openLibrary(`/search.json?${qs}`)).docs, t, a);
+    const url = work ? pickEdition((await openLibrary(`${work.key}/editions.json?limit=200`)).entries, [t, work.title]) : null;
+    await kv.set(key, { url, at: Date.now() });
+    return url;
+  } catch { return null; } // Offline or busy: keep the search link, try again next time.
 }
-const bookUrl = (id) => `https://www.goodreads.com/book/show/${id}`;
 
 // Upgrades search links already on the page to direct ones, one at a time.
 // Looked up ahead of the tap because iOS blocks opening a tab after a wait.
