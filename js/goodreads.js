@@ -6,10 +6,79 @@ import { api } from './api.js';
 import * as shelves from './shelves.js';
 import * as sync from './sync.js';
 
-export function link({ isbn, asin, title, author } = {}) {
-  const clean = (s) => String(s || '').replace(/[^0-9Xx]/g, '');
-  const q = clean(isbn).length >= 10 ? clean(isbn) : `${title || ''} ${author || ''}`.trim();
+// ---------- links ----------
+// Audiobook titles carry extras Goodreads doesn't know, like "(Unabridged)",
+// and its search finds nothing when they are left in.
+export function cleanTitle(title) {
+  const raw = String(title || '').trim();
+  const t = raw
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[\s:,\u2013\u2014-]+(un)?abridged(\s+(edition|audiobook))?\s*$/i, '')
+    .replace(/\s*[:,\u2013\u2014-]\s*a novel\s*$/i, '')
+    .replace(/\s+/g, ' ').trim();
+  return t || raw;
+}
+const firstAuthor = (a) => String(a || '').split(/[,;&]/)[0].trim();
+const digits = (s) => String(s || '').replace(/[^0-9Xx]/g, '');
+
+// A search link, always available. Only wish-list entries imported from
+// Goodreads pass an ISBN: audiobook ISBNs are often missing there.
+export function link({ isbn, title, author } = {}) {
+  const q = digits(isbn).length >= 10 ? digits(isbn) : `${cleanTitle(title)} ${firstAuthor(author)}`.trim();
   return `https://www.goodreads.com/search?q=${encodeURIComponent(q)}`;
+}
+
+const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/&/g, ' and ').replace(/['\u2019]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const RETRY_MISS = 30 * 24 * 3600 * 1000;
+
+// Picks the book's Goodreads id out of Open Library results. Only an exact
+// title and matching author count: a search page beats the wrong book.
+export function pickGoodreadsId(docs, title, author) {
+  const want = norm(cleanTitle(title));
+  const ln = norm(firstAuthor(author)).split(' ').pop();
+  if (!want || !ln) return null;
+  for (const d of docs || []) {
+    const titles = [norm(d.title), norm(`${d.title || ''} ${d.subtitle || ''}`)];
+    if (!titles.includes(want)) continue;
+    if (!(d.author_name || []).some((a) => norm(a).split(' ').includes(ln))) continue;
+    const id = (d.id_goodreads || []).find((x) => /^\d+$/.test(x));
+    if (id) return id;
+  }
+  return null;
+}
+
+// The book's own Goodreads page, or null when it can't be found. Goodreads has
+// no lookup for apps, so this asks Open Library, which lists Goodreads ids.
+export async function directLink({ title, author } = {}) {
+  const t = cleanTitle(title), a = firstAuthor(author);
+  if (!t || !a) return null;
+  const key = `goodreads:${norm(t)}|${norm(a)}`;
+  const hit = await kv.get(key);
+  if (hit && (hit.id || Date.now() - hit.at < RETRY_MISS)) return hit.id ? bookUrl(hit.id) : null;
+  if (!navigator.onLine) return null;
+  const qs = new URLSearchParams({ title: t, author: a, fields: 'title,subtitle,author_name,id_goodreads', limit: '10' });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const res = await fetch(`https://openlibrary.org/search.json?${qs}`, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
+    if (!res.ok) return null;
+    const id = pickGoodreadsId((await res.json()).docs, title, author);
+    await kv.set(key, { id, at: Date.now() });
+    return id ? bookUrl(id) : null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+const bookUrl = (id) => `https://www.goodreads.com/book/show/${id}`;
+
+// Upgrades search links already on the page to direct ones, one at a time.
+// Looked up ahead of the tap because iOS blocks opening a tab after a wait.
+export async function upgradeLinks(root, bookFor) {
+  for (const el of root.querySelectorAll('a[data-gr]')) {
+    if (!el.isConnected) continue;
+    const book = bookFor(el.dataset.gr);
+    const url = book && await directLink(book);
+    if (url) el.href = url;
+  }
 }
 
 // ---------- CSV ----------
