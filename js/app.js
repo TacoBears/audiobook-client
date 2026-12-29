@@ -544,13 +544,14 @@ async function drawWishlist(body) {
             <span class="row wrap tight">
               ${have ? `<a class="tag ok" href="#/item/${have}">${e.itemId ? 'In your library' : 'Now in your library'} ›</a>` : `<span class="tag">Not owned</span>`}
               ${e.asin ? `<a class="tag" href="https://www.audible.com/pd/${encodeURIComponent(e.asin)}" target="_blank" rel="noopener">Audible ↗</a>` : ''}
-              <a class="tag" href="${goodreads.link(e)}" target="_blank" rel="noopener">Goodreads ↗</a>
+              <a class="tag" data-gr="${e.id}" href="${goodreads.link(e)}" target="_blank" rel="noopener">Goodreads ↗</a>
             </span>
           </span>
         </div>
         <span class="row-tools col"><button class="icon-btn small-text" data-note="${e.id}" aria-label="Edit note">✎</button><button class="icon-btn danger" data-wrm="${e.id}" aria-label="Remove">✕</button></span>
       </li>`;
     }).join('')}</ul>` : `<p class="muted pad">Your wish list is empty. Search above for books you don't own yet, or tap “Want to read” on a book in your library.</p>`;
+    goodreads.upgradeLinks($('#wish-list'), (wid) => entries.find((x) => x.id === wid));
   };
   draw();
   $('#wish-list').onclick = async (e) => {
@@ -613,6 +614,13 @@ async function renderItem(id) {
   const md = item.media.metadata;
   setTitle(md.title);
   const open = { desc: false, chapters: false };
+  const grBook = { title: md.title, author: md.authorName };
+  let grDirect = null;
+  goodreads.directLink(grBook).then((url) => {
+    grDirect = url;
+    const a = [...view.querySelectorAll('a.gr')].find((x) => x.dataset.gr === id);
+    if (url && a) a.href = url;
+  });
   const draw = async () => {
     const p = await sync.getProgress(id);
     const dl = await downloads.getState(id);
@@ -645,7 +653,7 @@ async function renderItem(id) {
           ${md.narratorName ? `<div class="small muted">Narrated by ${esc(md.narratorName)}</div>` : ''}
           ${md.seriesName ? `<div class="small muted">${esc(md.seriesName)}</div>` : ''}
           <div class="small muted">${human(item.media.duration)} · ${chs.length} chapters</div>
-          <a class="tag gr" href="${goodreads.link({ isbn: md.isbn, title: md.title, author: md.authorName })}" target="_blank" rel="noopener">Goodreads ↗</a>
+          <a class="tag gr" data-gr="${id}" href="${grDirect || goodreads.link(grBook)}" target="_blank" rel="noopener">Goodreads ↗</a>
         </div>
       </div>
       <div class="pbar big"><div style="width:${Math.round(pct * 100)}%"></div></div>
